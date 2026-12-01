@@ -10,13 +10,16 @@ from fsrs import Card, Rating, Scheduler, State
 RATING_BY_RESPONSE = {1: Rating.Good, 2: Rating.Hard, 3: Rating.Again}
 
 
-def choose_rating(correct, duration_ms, slow_ms, hint=False):
+def choose_rating(correct, duration_ms, slow_ms, hint=False, too_easy=False):
     """Map a CLI answer to an FSRS rating.
 
     Wrong answers must be Again; slow or hinted recalls are Hard.
-    Easy is intentionally not auto-assigned, since fast guessing would pollute
-    the difficulty estimate.
+    Easy is not auto-assigned from speed alone (fast guessing would pollute
+    the difficulty estimate); it is only used when the user explicitly marks
+    the word as too easy.
     """
+    if too_easy:
+        return Rating.Easy
     if not correct:
         return Rating.Again
     if hint or (duration_ms is not None and duration_ms > slow_ms):

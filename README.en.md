@@ -28,7 +28,7 @@
 
 ## Features
 
-### Six ways to study
+### Five ways to study
 
 | Mode | What you do | Best for |
 | --- | --- | --- |
@@ -36,8 +36,7 @@
 | Chinese → English (看中选英) | See the meaning, pick the right English word | Daily review |
 | Chinese → spelling (看中拼写英) | See the meaning, type the English word letter by letter | Spelling practice |
 | Audio → meaning (听音选中) | Hear the word only, pick the correct meaning | Listening practice |
-| Free practice (自由练习) | Random words, **does not touch your review schedule** | Drilling stubborn words |
-| Free learning (自由学习) | Judge each word "known / unknown"; unknown ones show meaning + example and come back until all are learned | Fast pass over a list |
+| Free practice (自由练习) | Pick a word source (**newly imported / review**), then random words; **does not touch your review schedule** | Drilling stubborn words |
 
 After the prompt appears, all options are revealed 2 seconds later to allow a moment of recall. Options are shuffled every time; a wrong answer reveals the correct one immediately, and the result is converted into an FSRS rating from correctness and answer speed — no manual difficulty picking.
 

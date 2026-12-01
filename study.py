@@ -32,7 +32,7 @@ from srs.schema import ensure_schema
 from srs.scheduler import FSRSEngine, choose_rating
 from srs.queue import build_session, session_stats
 from srs.quiz import build_options
-from meaning_format import format_meaning, format_option, meaning_lines
+from meaning_format import format_meaning, format_option
 
 # Enable Windows console VT (Virtual Terminal) processing so ANSI color codes
 # (e.g. \033[1;32m) render as colors instead of showing as raw text.
@@ -684,15 +684,29 @@ class WordStudyApp:
             word['is_extra'] = extra_flags.get(str(word['vc_id']), False)
         return enriched
 
-    def get_practice_words(self, max_count: int = None) -> List[Dict]:
-        """自由练习：从学习列表随机抽取，不限制到期状态"""
+    def get_practice_words(self, max_count: int = None,
+                           source: str = 'all') -> List[Dict]:
+        """自由练习：按来源随机抽取，不限制到期状态
+        source: new=今日导入的词, review=已学过的复习词, all=全部
+        """
         size = self.study_count if max_count is None else max_count
+        today = datetime.now().strftime('%Y%m%d')
+        if source == 'new':
+            sql = ("SELECT voc_id, vocabulary FROM study_list "
+                   "WHERE add_date = ? ORDER BY RANDOM() LIMIT ?")
+            params = (today, size)
+        elif source == 'review':
+            sql = ("SELECT voc_id, vocabulary FROM study_list "
+                   "WHERE state > 0 AND (add_date IS NULL OR add_date <> ?) "
+                   "ORDER BY RANDOM() LIMIT ?")
+            params = (today, size)
+        else:
+            sql = ("SELECT voc_id, vocabulary FROM study_list "
+                   "ORDER BY RANDOM() LIMIT ?")
+            params = (size,)
         conn = sqlite3.connect(self.study_db_path)
         try:
-            rows = conn.execute(
-                "SELECT voc_id, vocabulary FROM study_list ORDER BY RANDOM() LIMIT ?",
-                (size,),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
         words = self.enrich_words(rows)
@@ -825,15 +839,18 @@ class WordStudyApp:
         }
 
     def record_review(self, word: Dict, correct: bool, duration_ms: int,
-                      hint: bool = False, practice: bool = False):
-        """记录一次作答；practice=True 时只写日志，不改动复习计划"""
+                      hint: bool = False, practice: bool = False,
+                      too_easy: bool = False):
+        """记录一次作答；practice=True 时只写日志，不改动复习计划；
+        too_easy=True 时按「太简单」记 Easy，复习间隔拉长"""
         voc_id = str(word.get('vc_id') or word.get('voc_id') or '')
         if not voc_id:
             return None
         now = int(time.time())
         today = datetime.now().strftime('%Y%m%d')
         slow_ms = int(self.slow_answer_seconds * 1000)
-        rating = int(choose_rating(correct, duration_ms, slow_ms, hint))
+        rating = int(choose_rating(correct, duration_ms, slow_ms, hint,
+                                   too_easy=too_easy))
         result = None
         was_leech = False
         conn = sqlite3.connect(self.study_db_path)
@@ -946,8 +963,8 @@ class WordStudyApp:
         # 选项 4 后已留一个空行，这里不再额外加空行，
         # 让「请选择」与上方内容的间距和每个选项之间的间距一致
         prompt = (
-            "请选择 (1/2/3/4, 9=重新播放, 0=返回): "
-            if allow_replay else "请选择 (1/2/3/4/0): "
+            "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): "
+            if allow_replay else "请选择 (1/2/3/4, 6=太简单, 0=返回): "
         )
         while True:
             if allow_replay:
@@ -962,6 +979,17 @@ class WordStudyApp:
                 self.speak_sync(word['vocabulary'])
                 hint = True
                 continue
+            if choice == '6':
+                if reveal_word:
+                    print(f"\n单词: \033[1;33m{word.get('vocabulary', '')}\033[0m")
+                print("已标记为「太简单」，按答对记录")
+                return {
+                    'correct': True,
+                    'correct_label': correct_label,
+                    'correct_text': correct_text,
+                    'hint': hint,
+                    'too_easy': True,
+                }
 
             correct = choice == correct_label
             if reveal_word:
@@ -975,25 +1003,26 @@ class WordStudyApp:
                 'correct_label': correct_label,
                 'correct_text': correct_text,
                 'hint': hint,
+                'too_easy': False,
             }
     
-    def _prompt_choice(self, prompt: str = "请选择 (1/2/3/4/0): ") -> str:
-        """读取并校验选择题输入，接受 1-4 以及 0（返回主菜单）"""
-        valid = {'1', '2', '3', '4', '0'}
+    def _prompt_choice(self, prompt: str = "请选择 (1/2/3/4, 6=太简单, 0=返回): ") -> str:
+        """读取并校验选择题输入，接受 1-4、6（太简单）以及 0（返回主菜单）"""
+        valid = {'1', '2', '3', '4', '6', '0'}
         while True:
             user_choice = input(prompt).strip()
             if user_choice in valid:
                 return user_choice
-            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 0 返回主菜单")
+            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 6 表示太简单，或输入 0 返回主菜单")
 
-    def _prompt_choice_with_replay(self, prompt: str = "请选择 (1/2/3/4, 9=重新播放, 0=返回): ") -> str:
-        """读取并校验选择题输入，接受 1-4、9（重新播放）以及 0（返回）"""
-        valid = {'1', '2', '3', '4', '9', '0'}
+    def _prompt_choice_with_replay(self, prompt: str = "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): ") -> str:
+        """读取并校验选择题输入，接受 1-4、6（太简单）、9（重新播放）以及 0（返回）"""
+        valid = {'1', '2', '3', '4', '6', '9', '0'}
         while True:
             user_choice = input(prompt).strip()
             if user_choice in valid:
                 return user_choice
-            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 9 重新播放，或输入 0 返回")
+            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 6 表示太简单，或输入 9 重新播放，或输入 0 返回")
     
     def _print_extra_hint(self, words: List[Dict]):
         extra = sum(1 for word in words if word.get('is_extra'))
@@ -1033,6 +1062,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=practice_mode,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -1073,6 +1103,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=practice_mode,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -1135,7 +1166,7 @@ class WordStudyApp:
         print("\033[1;32m模式2: 听音选中\033[0m")
         print("="*60)
         print("只播放单词发音，不显示单词，请根据发音选择正确的中文释义")
-        print("输入 9 可重新播放发音")
+        print("输入 9 可重新播放发音，输入 6 表示太简单")
         print("="*60)
         
         practice_mode = False
@@ -1167,6 +1198,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=practice_mode,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -1406,6 +1438,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=not do_schedule,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -1442,6 +1475,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=not do_schedule,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -1502,7 +1536,7 @@ class WordStudyApp:
         print("\033[1;32m模式2: 听音选中\033[0m")
         print("="*60)
         print("只播放单词发音，不显示单词，请根据发音选择正确的中文释义")
-        print("输入 9 可重新播放发音")
+        print("输入 9 可重新播放发音，输入 6 表示太简单")
         print("="*60)
         
         correct_count = 0
@@ -1530,6 +1564,7 @@ class WordStudyApp:
             self.record_review(
                 word, result['correct'], duration_ms,
                 hint=result['hint'], practice=not do_schedule,
+                too_easy=result.get('too_easy', False),
             )
             if result['correct']:
                 correct_count += 1
@@ -2892,11 +2927,10 @@ class WordStudyApp:
             print("8. 雅思阅读训练")
             print("9. 其他设置")
             print("10. 自由练习 (不影响复习计划)")
-            print("11. 自由学习 (认识/不认识，直到全部学会)")
             print("0. 退出")
             print("="*60)
             
-            choice = input("请选择 (0-11): ").strip()
+            choice = input("请选择 (0-10): ").strip()
             
             if choice == '0':
                 print("\n再见!")
@@ -2921,8 +2955,6 @@ class WordStudyApp:
                 self.other_settings_menu()
             elif choice == '10':
                 self.free_practice_menu()
-            elif choice == '11':
-                self.free_learning()
             else:
                 print("无效选择")
 
@@ -2931,13 +2963,32 @@ class WordStudyApp:
         print("\n" + "="*60)
         print("自由练习")
         print("="*60)
-        
-        words = self.get_practice_words(self.study_count)
-        if not words:
-            print("学习列表为空，请先搜索并添加单词")
+        print("选择练习单词来源:")
+        print("1. 新导入的单词 (今日导入)")
+        print("2. 正常复习的单词 (已学过的词)")
+        print("0. 返回")
+        print("="*60)
+
+        source = input("请选择 (0-2): ").strip()
+        if source == '0':
             return
-        
-        print(f"本次随机抽取 {len(words)} 个单词，练习结果不影响复习计划")
+        if source == '1':
+            source_key, source_label = 'new', '今日导入的新词'
+        elif source == '2':
+            source_key, source_label = 'review', '已学过的复习词'
+        else:
+            print("无效选择")
+            return
+
+        words = self.get_practice_words(self.study_count, source=source_key)
+        if not words:
+            if source_key == 'new':
+                print("今天还没有导入新词，先用「7. 搜索并添加单词」导入，或改练正常复习词")
+            else:
+                print("还没有已学过的复习词，先用模式 1-4 学几个新词")
+            return
+
+        print(f"本次从{source_label}中随机抽取 {len(words)} 个单词，练习结果不影响复习计划")
         print("1. 看英选中")
         print("2. 听音选中")
         print("3. 看中拼写英")
@@ -2958,123 +3009,6 @@ class WordStudyApp:
             self.mode_chinese_to_english_with_words(words, practice=True)
         else:
             print("无效选择")
-    
-    def free_learning(self):
-        """自由学习：认识/不认识二选一，不认识的词看释义和例句后重新排队，直到全部认识"""
-        print("\n" + "="*60)
-        print("\033[1;32m自由学习\033[0m")
-        print("="*60)
-
-        words = self.get_session_words()
-        source = "今日学习队列"
-        if not words:
-            words = self.get_practice_words(self.study_count)
-            source = "历史单词（今天没有待学的词）"
-        if not words:
-            print("学习列表为空，请先用「7. 搜索并添加单词」添加单词")
-            return
-
-        queue = list(words)
-        learned = 0
-        print(f"本次从{source}取 {len(queue)} 个单词，全部认识后结束")
-        print("1 = 认识   2 = 不认识   3 = 重播发音   0 = 返回")
-        print("="*60)
-
-        while queue:
-            word = queue.pop(0)
-            print("\n" + "-"*60)
-            print(f"队列剩余 {len(queue) + 1} 个 | 已学会 {learned} 个")
-            print(f"\n   {word.get('vocabulary', '')}")
-            phonetic = word.get('phonetic_us') or word.get('phonetic_uk')
-            if phonetic:
-                print(f"   [美] {phonetic}")
-            print("   自动播放（按 3 可重播）")
-            print()
-            self.speak_sync(word.get('vocabulary', ''))
-
-            while True:
-                choice = self._prompt_recognition()
-                if choice == '0':
-                    print(f"\n本次已学会 {learned} 个单词")
-                    return
-                if choice == '1':
-                    self.record_review(word, correct=True, duration_ms=0)
-                    learned += 1
-                    print("已学会")
-                    break
-                if choice == '3':
-                    self.speak_sync(word.get('vocabulary', ''))
-                    continue
-
-                examples = self._show_word_answer(word)
-                if not self._prompt_answer_playback(word, examples):
-                    print(f"\n本次已学会 {learned} 个单词")
-                    return
-                queue.append(word)
-                print(f"稍后会再考你一次（队列还有 {len(queue)} 个）")
-                break
-
-        print("\n" + "="*60)
-        print(f"全部学会！本次共学会 {learned} 个单词")
-        print("="*60)
-
-    def _prompt_recognition(self) -> str:
-        while True:
-            choice = input("请选择 (1=认识, 2=不认识, 3=播放发音, 0=返回): ").strip()
-            if choice in ('0', '1', '2', '3'):
-                return choice
-            print("输入无效，请输入 1、2、3 或 0")
-
-    def _show_word_answer(self, word):
-        """不认识时展示中文释义和例句，返回例句列表供播放"""
-        print("\n中文释义:")
-        interpretation = (word.get('interpretation') or '').strip() or '暂无释义'
-        for line in meaning_lines(interpretation):
-            print(f"   {line}")
-
-        examples = self.get_word_phrases(word.get('vc_id') or word.get('voc_id'))
-        if not examples:
-            voc_id = str(word.get('vc_id') or word.get('voc_id') or '')
-            conn = sqlite3.connect(self.db_path)
-            try:
-                row = conn.execute(
-                    "SELECT vc_phrase FROM VOC_TB WHERE vc_id = ?", (voc_id,)
-                ).fetchone()
-            finally:
-                conn.close()
-            if row and row[0]:
-                examples = [{'english': row[0], 'chinese': ''}]
-
-        if examples:
-            print("\n例句:")
-            for example in examples[:2]:
-                print(f"   {example['english']}")
-                if example.get('chinese'):
-                    print(f"   {example['chinese']}")
-            print("\n   按 4 播放例句")
-        else:
-            print("\n例句: 暂无例句")
-        return examples
-
-    def _prompt_answer_playback(self, word, examples) -> bool:
-        """展示答案后等待操作；返回 False 表示用户选择退出"""
-        has_example = bool(examples)
-        tips = "0=返回   3=播放单词"
-        if has_example:
-            tips += "   4=播放例句"
-        print(f"\n{tips}   回车=下一个")
-        while True:
-            choice = input(">>> ").strip()
-            if choice == '':
-                return True
-            if choice == '0':
-                return False
-            if choice == '3':
-                self.speak_sync(word.get('vocabulary', ''))
-            elif choice == '4' and has_example:
-                self.speak_sync(examples[0]['english'])
-            else:
-                print(f"输入无效，{tips}，或直接回车继续")
     
     def reading_practice(self):
         """雅思阅读训练"""
