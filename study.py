@@ -1138,21 +1138,28 @@ class WordStudyApp:
             print()
             
             started = time.perf_counter()
-            user_input = input("请拼写英文单词: ").strip().lower()
+            user_input = input("请拼写英文单词 (6=太简单, 0=返回): ").strip().lower()
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
                 print("\n返回主菜单")
                 return
             
-            correct = user_input == word['vocabulary'].lower()
-            if correct:
-                print("拼写正确!")
+            too_easy = user_input == '6'
+            if too_easy:
+                print("已标记为「太简单」，按答对记录")
+                correct = True
                 correct_count += 1
             else:
-                print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
+                correct = user_input == word['vocabulary'].lower()
+                if correct:
+                    print("拼写正确!")
+                    correct_count += 1
+                else:
+                    print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
             
-            self.record_review(word, correct, duration_ms, practice=practice_mode)
+            self.record_review(word, correct, duration_ms,
+                               practice=practice_mode, too_easy=too_easy)
             
             self.speak(word['vocabulary'])
         
@@ -1506,22 +1513,29 @@ class WordStudyApp:
             print()
             
             started = time.perf_counter()
-            user_input = input("请拼写英文单词: ").strip().lower()
+            user_input = input("请拼写英文单词 (6=太简单, 0=返回): ").strip().lower()
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
                 print("\n返回")
                 return
             
-            correct = user_input == word['vocabulary'].lower()
-            if correct:
-                print("拼写正确!")
+            too_easy = user_input == '6'
+            if too_easy:
+                print("已标记为「太简单」，按答对记录")
+                correct = True
                 correct_count += 1
             else:
-                print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
+                correct = user_input == word['vocabulary'].lower()
+                if correct:
+                    print("拼写正确!")
+                    correct_count += 1
+                else:
+                    print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
             
             self.record_review(
-                word, correct, duration_ms, practice=not do_schedule
+                word, correct, duration_ms, practice=not do_schedule,
+                too_easy=too_easy,
             )
             
             self.speak(word['vocabulary'])
