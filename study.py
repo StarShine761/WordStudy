@@ -2941,10 +2941,11 @@ class WordStudyApp:
             print("8. 雅思阅读训练")
             print("9. 其他设置")
             print("10. 自由练习 (不影响复习计划)")
+            print("11. 句子训练 (填空 / 听力 / 中译英)")
             print("0. 退出")
             print("="*60)
             
-            choice = input("请选择 (0-10): ").strip()
+            choice = input("请选择 (0-11): ").strip()
             
             if choice == '0':
                 print("\n再见!")
@@ -2969,6 +2970,9 @@ class WordStudyApp:
                 self.other_settings_menu()
             elif choice == '10':
                 self.free_practice_menu()
+            elif choice == '11':
+                from trainers.sentence_practice import SentencePractice
+                SentencePractice(self).run()
             else:
                 print("无效选择")
 
