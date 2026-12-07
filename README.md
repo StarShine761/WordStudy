@@ -200,7 +200,7 @@ python import_reading.py        # 下载并导入雅思阅读题库
 ## 测试
 
 ```bash
-.\.venv\Scripts\python.exe -m unittest test_choice_prompt.py test_meaning_format.py tests.test_sentence_examples tests.test_sentence_practice
+.\.venv\Scripts\python.exe -m unittest test_choice_prompt.py test_meaning_format.py tests.test_sentence_examples tests.test_sentence_practice tests.test_progress_dashboard
 ```
 
 ## License
