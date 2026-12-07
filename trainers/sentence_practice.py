@@ -83,6 +83,7 @@ class SentencePractice:
                 FROM word_examples e
                 INNER JOIN study_list s ON s.voc_id = e.voc_id
                 WHERE e.level = ?
+                  AND s.state > 0
                   AND TRIM(COALESCE(e.english, '')) <> ''
                   AND TRIM(COALESCE(e.chinese, '')) <> ''
                 ORDER BY RANDOM()
@@ -97,6 +98,7 @@ class SentencePractice:
                 FROM word_examples e
                 INNER JOIN study_list s ON s.voc_id = e.voc_id
                 WHERE e.level = ?
+                  AND s.state > 0
             """, (level,)).fetchone()[0]
 
     def _log(self, item, mode, correct, started):
@@ -175,7 +177,7 @@ class SentencePractice:
                 r"(?<![A-Za-z])" + re.escape(target_form) + r"(?![A-Za-z])",
                 "________", sentence, count=1, flags=re.IGNORECASE
             )
-            print("\n[%s/%s] %s" % (index, len(items), item["vocabulary"]))
+            print("\n[%s/%s]" % (index, len(items)))
             print(blanked)
             print("中文：%s" % item["chinese"])
             started = time.monotonic()
@@ -238,7 +240,7 @@ class SentencePractice:
     def _run_translate(self, items):
         print("\n中译英：根据中文翻译写出完整英文句子。输入 q 返回。")
         for index, item in enumerate(items, 1):
-            print("\n[%s/%s] 目标词：%s" % (index, len(items), item["vocabulary"]))
+            print("\n[%s/%s]" % (index, len(items)))
             print("中文：%s" % item["chinese"])
             started = time.monotonic()
             answer = self._answer_prompt("英文句子: ")
@@ -284,8 +286,8 @@ class SentencePractice:
         print("\n智能语境复习：共 %s 项（按到期时间和薄弱程度排序）。" % len(items))
         for item in items:
             mode = item["mode"]
-            print("\n--- %s | %s | 连续答对 %s 次 ---" %
-                  (self.MODES.get(mode, mode), item["vocabulary"], item["streak"]))
+            print("\n--- %s | 连续答对 %s 次 ---" %
+                  (self.MODES.get(mode, mode), item["streak"]))
             runner = runners.get(mode)
             if runner:
                 runner([item])

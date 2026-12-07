@@ -55,11 +55,13 @@ def contains_target(word, sentence):
     return re.search(pattern, str(sentence or ""), re.IGNORECASE) is not None
 
 
-def validate_examples(word, data):
+def validate_examples(word, data, levels=("simple", "ielts")):
     if not isinstance(data, dict):
         raise ValueError("AI 结果必须是 JSON 对象")
     cleaned = {}
     for level, minimum, maximum in (("simple", 5, 12), ("ielts", 10, 26)):
+        if level not in levels:
+            continue
         item = data.get(level)
         if not isinstance(item, dict):
             raise ValueError("缺少 %s 例句" % level)
@@ -109,15 +111,17 @@ class SentenceExampleStore:
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_word_examples_voc ON word_examples(voc_id)")
         self.conn.commit()
 
-    def pending_words(self, limit=20):
+    def pending_words(self, limit=20, levels=("simple", "ielts")):
+        marks = ",".join("?" for _ in levels)
         rows = self.conn.execute("""
             SELECT s.voc_id, s.vocabulary
             FROM study_list s
             WHERE s.voc_id IS NOT NULL AND TRIM(s.vocabulary) <> ''
-              AND (NOT EXISTS (SELECT 1 FROM word_examples e WHERE e.voc_id=s.voc_id AND e.level='simple')
-                OR NOT EXISTS (SELECT 1 FROM word_examples e WHERE e.voc_id=s.voc_id AND e.level='ielts'))
+              AND s.state > 0
+              AND (SELECT COUNT(DISTINCT e.level) FROM word_examples e
+                   WHERE e.voc_id = s.voc_id AND e.level IN (%s)) < ?
             ORDER BY s.id ASC LIMIT ?
-        """, (int(limit),)).fetchall()
+        """ % marks, tuple(levels) + (len(levels), int(limit))).fetchall()
         if not rows:
             return []
         ids = [str(row["voc_id"]) for row in rows]
@@ -141,7 +145,7 @@ class SentenceExampleStore:
         now = int(time.time())
         collocations = json.dumps(examples["collocations"], ensure_ascii=False)
         with self.conn:
-            for level in ("simple", "ielts"):
+            for level in [lv for lv in ("simple", "ielts") if lv in examples]:
                 item = examples[level]
                 self.conn.execute("""
                     INSERT OR IGNORE INTO word_examples
@@ -162,36 +166,44 @@ class SentenceExampleGenerator:
         self.store, self.client = store, client
         self.provider, self.model = provider, model
 
-    def generate_one(self, word):
-        prompt = """Create two English example sentences for this vocabulary item.
+    LEVEL_SPECS = (
+        ("simple", "beginner-friendly, 5-12 words, one clear idea"),
+        ("ielts", "natural intermediate IELTS-style sentence, 10-26 words"),
+    )
+
+    def generate_one(self, word, levels=("simple", "ielts")):
+        chosen = [(lv, desc) for lv, desc in self.LEVEL_SPECS if lv in levels]
+        requirements = "\n".join("- %s: %s." % (lv, desc) for lv, desc in chosen)
+        shape = ",".join('"%s":{"english":"...","chinese":"..."}' % lv for lv, _ in chosen)
+        prompt = """Create English example sentences for this vocabulary item.
 Word: {word}
 Chinese definition: {meaning}
 
 Requirements:
-- simple: beginner-friendly, 5-12 words, one clear idea.
-- ielts: natural intermediate IELTS-style sentence, 10-26 words.
-- Both must use the target word or a valid inflection in the intended Chinese sense.
+{requirements}
+- Each sentence must use the target word or a valid inflection in the intended Chinese sense.
 - Give accurate, natural Simplified Chinese translations.
 - Give exactly three useful collocations for this sense.
 - Avoid awkward sentences and unrelated meanings.
 
 Return JSON exactly:
-{{"simple":{{"english":"...","chinese":"..."}},
-"ielts":{{"english":"...","chinese":"..."}},
-"collocations":["...","...","..."]}}""".format(
-            word=word["word"], meaning=word["meaning"] or "Not available; use the most common IELTS sense."
+{{{shape},"collocations":["...","...","..."]}}""".format(
+            word=word["word"],
+            meaning=word["meaning"] or "Not available; use the most common IELTS sense.",
+            requirements=requirements,
+            shape=shape,
         )
-        return validate_examples(word["word"], self.client.chat_json(SYSTEM_PROMPT, prompt))
+        return validate_examples(word["word"], self.client.chat_json(SYSTEM_PROMPT, prompt), levels)
 
-    def generate_missing(self, limit=20):
-        words = self.store.pending_words(limit)
+    def generate_missing(self, limit=20, levels=("simple", "ielts")):
+        words = self.store.pending_words(limit, levels)
         result = {"total": len(words), "generated": 0, "failed": []}
         for word in words:
             try:
-                examples = self.generate_one(word)
+                examples = self.generate_one(word, levels)
                 self.store.save_word(word["voc_id"], examples, self.provider, self.model)
                 result["generated"] += 1
-                print("[完成] %s: simple + IELTS" % word["word"])
+                print("[完成] %s: %s" % (word["word"], " + ".join(levels)))
             except (AIClientError, ValueError, sqlite3.Error) as exc:
                 result["failed"].append({"word": word["word"], "error": str(exc)})
                 print("[失败] %s: %s" % (word["word"], exc))
@@ -201,6 +213,7 @@ Return JSON exactly:
 def main():
     parser = argparse.ArgumentParser(description="为学习列表中的单词生成并缓存 AI 例句")
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--level", choices=("simple", "ielts"))
     parser.add_argument("--provider", choices=("deepseek", "openai"))
     parser.add_argument("--study-db", default=str(BASE_DIR / "study.db"))
     parser.add_argument("--vocab-db", default=str(BASE_DIR / "word_learn.db"))
@@ -208,10 +221,11 @@ def main():
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit 必须大于 0")
+    levels = (args.level,) if args.level else ("simple", "ielts")
     store = SentenceExampleStore(args.study_db, args.vocab_db)
     try:
         if args.dry_run:
-            words = store.pending_words(args.limit)
+            words = store.pending_words(args.limit, levels)
             print("待生成 %s 个单词" % len(words))
             for item in words:
                 print("- %s: %s" % (item["word"], item["meaning"][:80]))
@@ -222,7 +236,7 @@ def main():
             print("配置错误：%s" % exc)
             print("请在现有 user_config.json 配置 deepseek_api_key/openai_api_key，或设置环境变量。")
             return
-        result = SentenceExampleGenerator(store, client, provider, client.model).generate_missing(args.limit)
+        result = SentenceExampleGenerator(store, client, provider, client.model).generate_missing(args.limit, levels)
         print("本次处理 %s 个，成功 %s 个，失败 %s 个。" %
               (result["total"], result["generated"], len(result["failed"])))
         print("数据库现有例句记录：%s 条" % store.count_cached())

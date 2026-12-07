@@ -22,10 +22,10 @@ class SentencePracticeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "study.db"
         conn = sqlite3.connect(self.db)
-        conn.execute("CREATE TABLE study_list (voc_id TEXT UNIQUE, vocabulary TEXT)")
-        conn.executemany("INSERT INTO study_list VALUES (?, ?)", [
-            ("1", "environment"), ("2", "protect"), ("3", "community"),
-            ("4", "public"), ("5", "health"),
+        conn.execute("CREATE TABLE study_list (voc_id TEXT UNIQUE, vocabulary TEXT, state INTEGER DEFAULT 0)")
+        conn.executemany("INSERT INTO study_list VALUES (?, ?, ?)", [
+            ("1", "environment", 2), ("2", "protect", 2), ("3", "community", 2),
+            ("4", "public", 2), ("5", "health", 2), ("6", "climate", 0),
         ])
         conn.execute("""
             CREATE TABLE word_examples (
@@ -41,6 +41,10 @@ class SentencePracticeTests(unittest.TestCase):
             INSERT INTO word_examples VALUES
             (2, '1', 'ielts', 'A clean environment is essential for the health of every community.',
              '清洁的环境对每个社区的健康都至关重要。', '[]')
+        """)
+        conn.execute("""
+            INSERT INTO word_examples VALUES
+            (3, '6', 'simple', 'Climate change affects every country.', '气候变化影响每个国家。', '[]')
         """)
         conn.commit()
         conn.close()
@@ -62,10 +66,9 @@ class SentencePracticeTests(unittest.TestCase):
             self.practice._normalise("hello world")
         )
 
-    def test_examples_are_loaded_from_study_list_only(self):
+    def test_only_learned_words_are_loaded(self):
         rows = self.practice._load_examples("simple", 10)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["vocabulary"], "environment")
+        self.assertEqual([row["vocabulary"] for row in rows], ["environment"])
 
     def test_practice_log_is_written(self):
         item = self.practice._load_examples("simple", 1)[0]

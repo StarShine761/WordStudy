@@ -33,18 +33,22 @@ class SentenceExampleTests(unittest.TestCase):
             study = Path(directory) / "study.db"
             vocab = Path(directory) / "word_learn.db"
             conn = sqlite3.connect(study)
-            conn.execute("CREATE TABLE study_list (id INTEGER PRIMARY KEY, voc_id TEXT, vocabulary TEXT)")
-            conn.execute("INSERT INTO study_list (voc_id, vocabulary) VALUES ('v1', 'environment')")
+            conn.execute("CREATE TABLE study_list (id INTEGER PRIMARY KEY, voc_id TEXT, vocabulary TEXT, state INTEGER DEFAULT 0)")
+            conn.executemany("INSERT INTO study_list (voc_id, vocabulary, state) VALUES (?, ?, ?)", [
+                ("v1", "environment", 2), ("v2", "climate", 0),
+            ])
             conn.commit()
             conn.close()
             conn = sqlite3.connect(vocab)
             conn.execute("CREATE TABLE VOC_TB (vc_id TEXT, vc_interpretation TEXT)")
-            conn.execute("INSERT INTO VOC_TB VALUES ('v1', '环境')")
+            conn.executemany("INSERT INTO VOC_TB VALUES (?, ?)", [("v1", "环境"), ("v2", "气候")])
             conn.commit()
             conn.close()
             store = SentenceExampleStore(study, vocab)
             try:
-                self.assertEqual(store.pending_words(5)[0]["meaning"], "环境")
+                pending = store.pending_words(5)
+                self.assertEqual([item["word"] for item in pending], ["environment"])
+                self.assertEqual(pending[0]["meaning"], "环境")
                 result = SentenceExampleGenerator(store, FakeClient(), "test", "fake").generate_missing(5)
                 self.assertEqual(result["generated"], 1)
                 self.assertEqual(store.count_cached(), 2)
