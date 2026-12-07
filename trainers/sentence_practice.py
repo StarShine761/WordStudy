@@ -14,6 +14,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+from contextlib import closing
 
 
 class SentencePractice:
@@ -35,7 +36,7 @@ class SentencePractice:
         return conn
 
     def _ensure_schema(self):
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS sentence_practice_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,6 +56,7 @@ class SentencePractice:
                 CREATE INDEX IF NOT EXISTS idx_sentence_log_example
                 ON sentence_practice_log(example_id, mode)
             """)
+            conn.commit()
 
     def _load_examples(self, level, limit):
         with self._connect() as conn:
@@ -89,6 +91,7 @@ class SentencePractice:
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (item["example_id"], str(item["voc_id"]), mode,
                   int(bool(correct)), elapsed, int(time.time())))
+            conn.commit()
         return elapsed
 
     @staticmethod
