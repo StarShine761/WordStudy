@@ -290,6 +290,10 @@ class SentencePractice:
             if runner:
                 runner([item])
 
+    def show_dashboard(self):
+        from trainers.progress_dashboard import ProgressDashboard
+        ProgressDashboard(self.db_path).show()
+
     def show_stats(self):
         print("\n" + "=" * 56)
         print("句子训练统计")
@@ -328,8 +332,9 @@ class SentencePractice:
             print("3. 中译英（主动写出完整句子）")
             print("4. 训练统计")
             print("5. 智能语境复习（到期 + 薄弱项）")
+            print("6. 四维能力仪表盘")
             print("0. 返回")
-            choice = input("请选择 (0-5): ").strip()
+            choice = input("请选择 (0-6): ").strip()
             if choice == "0":
                 return
             if choice == "4":
@@ -337,6 +342,9 @@ class SentencePractice:
                 continue
             if choice == "5":
                 self.run_due_review()
+                continue
+            if choice == "6":
+                self.show_dashboard()
                 continue
             modes = {"1": ("fill", self._run_fill),
                      "2": ("listening", self._run_listening),
