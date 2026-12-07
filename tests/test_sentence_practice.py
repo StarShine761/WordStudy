@@ -78,6 +78,43 @@ class SentencePracticeTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row, (1, "1", "fill", 1))
 
+    def test_context_schedule_uses_staged_intervals(self):
+        item = self.practice._load_examples("simple", 1)[0]
+        import time
+        started = time.monotonic()
+        self.practice._log(item, "fill", True, started)
+        with sqlite3.connect(self.db) as conn:
+            row = conn.execute("""
+                SELECT streak, interval_days, last_correct
+                FROM sentence_context_state WHERE voc_id='1' AND mode='fill'
+            """).fetchone()
+        self.assertEqual(row, (1, 1, 1))
+
+    def test_wrong_answer_resets_context_streak_and_keeps_next_day_due(self):
+        item = self.practice._load_examples("simple", 1)[0]
+        import time
+        self.practice._log(item, "fill", True, time.monotonic())
+        self.practice._log(item, "fill", True, time.monotonic())
+        self.practice._log(item, "fill", False, time.monotonic())
+        with sqlite3.connect(self.db) as conn:
+            row = conn.execute("""
+                SELECT streak, interval_days, last_correct
+                FROM sentence_context_state WHERE voc_id='1' AND mode='fill'
+            """).fetchone()
+        self.assertEqual(row, (0, 1, 0))
+
+    def test_context_modes_are_tracked_separately(self):
+        item = self.practice._load_examples("simple", 1)[0]
+        import time
+        self.practice._log(item, "fill", True, time.monotonic())
+        self.practice._log(item, "listening", False, time.monotonic())
+        with sqlite3.connect(self.db) as conn:
+            rows = conn.execute("""
+                SELECT mode, streak FROM sentence_context_state
+                WHERE voc_id='1' ORDER BY mode
+            """).fetchall()
+        self.assertEqual(rows, [("fill", 1), ("listening", 0)])
+
     def test_listening_uses_existing_tts(self):
         item = self.practice._load_examples("simple", 1)[0]
         self.app.speak_sync(item["english"])

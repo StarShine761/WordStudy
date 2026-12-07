@@ -56,6 +56,23 @@ class SentencePractice:
                 CREATE INDEX IF NOT EXISTS idx_sentence_log_example
                 ON sentence_practice_log(example_id, mode)
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS sentence_context_state (
+                    voc_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    level TEXT NOT NULL DEFAULT 'simple',
+                    streak INTEGER NOT NULL DEFAULT 0,
+                    interval_days INTEGER NOT NULL DEFAULT 0,
+                    due_at INTEGER NOT NULL,
+                    last_correct INTEGER NOT NULL DEFAULT 0,
+                    last_practiced_at INTEGER NOT NULL,
+                    PRIMARY KEY (voc_id, mode)
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_context_due
+                ON sentence_context_state(due_at)
+            """)
             conn.commit()
 
     def _load_examples(self, level, limit):
@@ -85,12 +102,43 @@ class SentencePractice:
     def _log(self, item, mode, correct, started):
         elapsed = max(0, int((time.monotonic() - started) * 1000))
         with self._connect() as conn:
+            now = int(time.time())
+            is_correct = int(bool(correct))
+            voc_id = str(item["voc_id"])
             conn.execute("""
                 INSERT INTO sentence_practice_log
                     (example_id, voc_id, mode, correct, duration_ms, practiced_at)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (item["example_id"], str(item["voc_id"]), mode,
-                  int(bool(correct)), elapsed, int(time.time())))
+            """, (item["example_id"], voc_id, mode,
+                  is_correct, elapsed, now))
+
+            previous = conn.execute("""
+                SELECT streak FROM sentence_context_state
+                WHERE voc_id = ? AND mode = ?
+            """, (voc_id, mode)).fetchone()
+            previous_streak = int(previous["streak"]) if previous else 0
+            if is_correct:
+                streak = previous_streak + 1
+                intervals = (1, 3, 7, 14, 30)
+                interval_days = intervals[min(streak - 1, len(intervals) - 1)]
+            else:
+                streak = 0
+                interval_days = 1
+            level = item.get("level") or "simple"
+            conn.execute("""
+                INSERT INTO sentence_context_state
+                    (voc_id, mode, level, streak, interval_days, due_at,
+                     last_correct, last_practiced_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(voc_id, mode) DO UPDATE SET
+                    level=excluded.level,
+                    streak=excluded.streak,
+                    interval_days=excluded.interval_days,
+                    due_at=excluded.due_at,
+                    last_correct=excluded.last_correct,
+                    last_practiced_at=excluded.last_practiced_at
+            """, (voc_id, mode, level, streak, interval_days,
+                  now + interval_days * 86400, is_correct, now))
             conn.commit()
         return elapsed
 
@@ -204,6 +252,44 @@ class SentencePractice:
                 print("参考答案：%s" % item["english"])
                 print("目标词：%s" % item["vocabulary"])
 
+    def _load_due_context(self, limit=15):
+        """Return due word/mode contexts; one state per word and practice mode."""
+        now = int(time.time())
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT e.id AS example_id, e.voc_id, e.level, e.english,
+                       e.chinese, e.collocations, s.vocabulary,
+                       c.mode, c.streak, c.interval_days, c.due_at
+                FROM sentence_context_state c
+                INNER JOIN word_examples e
+                    ON e.voc_id = c.voc_id AND e.level = c.level
+                INNER JOIN study_list s ON s.voc_id = c.voc_id
+                WHERE c.due_at <= ?
+                ORDER BY c.due_at ASC, c.streak ASC
+                LIMIT ?
+            """, (now, int(limit))).fetchall()
+        return [dict(row) for row in rows]
+
+    def run_due_review(self):
+        """Practice due contexts without creating or modifying FSRS cards."""
+        items = self._load_due_context(limit=15)
+        if not items:
+            print("\n目前没有到期的语境复习。完成句子训练后，系统会自动安排下一次复习。")
+            return
+        runners = {
+            "fill": self._run_fill,
+            "listening": self._run_listening,
+            "translate": self._run_translate,
+        }
+        print("\n智能语境复习：共 %s 项（按到期时间和薄弱程度排序）。" % len(items))
+        for item in items:
+            mode = item["mode"]
+            print("\n--- %s | %s | 连续答对 %s 次 ---" %
+                  (self.MODES.get(mode, mode), item["vocabulary"], item["streak"]))
+            runner = runners.get(mode)
+            if runner:
+                runner([item])
+
     def show_stats(self):
         print("\n" + "=" * 56)
         print("句子训练统计")
@@ -241,12 +327,16 @@ class SentencePractice:
             print("2. 句子听力（听句子选目标词）")
             print("3. 中译英（主动写出完整句子）")
             print("4. 训练统计")
+            print("5. 智能语境复习（到期 + 薄弱项）")
             print("0. 返回")
-            choice = input("请选择 (0-4): ").strip()
+            choice = input("请选择 (0-5): ").strip()
             if choice == "0":
                 return
             if choice == "4":
                 self.show_stats()
+                continue
+            if choice == "5":
+                self.run_due_review()
                 continue
             modes = {"1": ("fill", self._run_fill),
                      "2": ("listening", self._run_listening),
