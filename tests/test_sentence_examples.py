@@ -12,7 +12,7 @@ class FakeClient:
     def chat_json(self, system_prompt, user_prompt):
         return {
             "simple": {"english": "We should protect the environment.", "chinese": "我们应该保护环境。"},
-            "ielts": {"english": "A clean environment is essential for public health.", "chinese": "清洁的环境对公众健康至关重要。"},
+            "ielts": {"english": "A clean environment is essential for the health of every community.", "chinese": "清洁的环境对每个社区的健康都至关重要。"},
             "collocations": ["protect the environment", "natural environment", "clean environment"],
         }
 
