@@ -35,6 +35,7 @@
 | 看中拼写英 | 看中文 → 逐字符敲出英文拼写 | 强化拼写 |
 | 听音选中 | 只听发音 → 选中文释义 | 听力训练 |
 | 自由练习 | 先选词源（**新导入 / 正常复习**），随机抽词练，**不写入复习计划** | 顽固词突击 |
+| 句子训练 | 句子填空、句子听力、中译英；按初级 / IELTS 难度抽取 AI 缓存例句 | 从认识单词到理解和使用单词 |
 
 选择题在题干出现后等待 2 秒再统一显示全部选项，留出回想时间；正确项位置会自动打乱；答错立刻公布答案，并按对错与答题速度自动折算成 FSRS 评分（无需手动选择难度）。
 
@@ -121,6 +122,8 @@ study                      # 目录加入系统 PATH 后，在任意终端直接
 
 主菜单顶部实时显示学习列表总数、今日到期、今日新词进度和待学新词；各选项含义见上方「功能一览」，运行效果见「界面预览」。
 
+主菜单新增 **11. 句子训练**：选择初级简单句或 IELTS 难度句，再选择句子填空、句子听力或中译英。练习记录写入现有 `study.db` 的 `sentence_practice_log`，不会修改 FSRS 卡片状态。首次使用前先运行 `python sentence_examples.py --limit 20` 生成并缓存例句。
+
 ---
 
 ## 项目结构
@@ -197,7 +200,7 @@ python import_reading.py        # 下载并导入雅思阅读题库
 ## 测试
 
 ```bash
-.\.venv\Scripts\python.exe -m unittest test_choice_prompt.py test_meaning_format.py
+.\.venv\Scripts\python.exe -m unittest test_choice_prompt.py test_meaning_format.py tests.test_sentence_examples tests.test_sentence_practice
 ```
 
 ## License
