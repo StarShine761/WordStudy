@@ -16,6 +16,8 @@ import time
 import unicodedata
 from contextlib import closing
 
+from sentence_examples import inflection_pattern
+
 
 class SentencePractice:
     MODES = {
@@ -34,6 +36,22 @@ class SentencePractice:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _create_state_table(self, conn):
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sentence_context_state (
+                voc_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                sense_key TEXT NOT NULL DEFAULT '1',
+                level TEXT NOT NULL DEFAULT 'simple',
+                streak INTEGER NOT NULL DEFAULT 0,
+                interval_days INTEGER NOT NULL DEFAULT 0,
+                due_at INTEGER NOT NULL,
+                last_correct INTEGER NOT NULL DEFAULT 0,
+                last_practiced_at INTEGER NOT NULL,
+                PRIMARY KEY (voc_id, mode, sense_key)
+            )
+        """)
 
     def _ensure_schema(self):
         with closing(self._connect()) as conn:
@@ -56,19 +74,21 @@ class SentencePractice:
                 CREATE INDEX IF NOT EXISTS idx_sentence_log_example
                 ON sentence_practice_log(example_id, mode)
             """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS sentence_context_state (
-                    voc_id TEXT NOT NULL,
-                    mode TEXT NOT NULL,
-                    level TEXT NOT NULL DEFAULT 'simple',
-                    streak INTEGER NOT NULL DEFAULT 0,
-                    interval_days INTEGER NOT NULL DEFAULT 0,
-                    due_at INTEGER NOT NULL,
-                    last_correct INTEGER NOT NULL DEFAULT 0,
-                    last_practiced_at INTEGER NOT NULL,
-                    PRIMARY KEY (voc_id, mode)
-                )
-            """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(sentence_context_state)")}
+            if columns and "sense_key" not in columns:
+                conn.execute("ALTER TABLE sentence_context_state RENAME TO sentence_context_state_legacy")
+                self._create_state_table(conn)
+                conn.execute("""
+                    INSERT INTO sentence_context_state
+                        (voc_id, mode, sense_key, level, streak, interval_days,
+                         due_at, last_correct, last_practiced_at)
+                    SELECT voc_id, mode, '1', level, streak, interval_days,
+                           due_at, last_correct, last_practiced_at
+                    FROM sentence_context_state_legacy
+                """)
+                conn.execute("DROP TABLE sentence_context_state_legacy")
+            else:
+                self._create_state_table(conn)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_context_due
                 ON sentence_context_state(due_at)
@@ -76,37 +96,48 @@ class SentencePractice:
             conn.commit()
 
     def _load_examples(self, level, limit):
-        with self._connect() as conn:
+        """随机抽 limit 个已学词，返回它们在该难度下的全部义项例句。"""
+        with closing(self._connect()) as conn:
             rows = conn.execute("""
-                SELECT e.id AS example_id, e.voc_id, e.level, e.english,
-                       e.chinese, e.collocations, s.vocabulary
+                SELECT e.id AS example_id, e.voc_id, e.level, e.sense_key, e.sense_text,
+                       e.ielts_hits, e.english, e.chinese, e.collocations, s.vocabulary
                 FROM word_examples e
                 INNER JOIN study_list s ON s.voc_id = e.voc_id
                 WHERE e.level = ?
                   AND s.state > 0
                   AND TRIM(COALESCE(e.english, '')) <> ''
                   AND TRIM(COALESCE(e.chinese, '')) <> ''
-                ORDER BY RANDOM()
-                LIMIT ?
-            """, (level, int(limit))).fetchall()
+                  AND e.voc_id IN (
+                      SELECT e2.voc_id FROM word_examples e2
+                      INNER JOIN study_list s2 ON s2.voc_id = e2.voc_id
+                      WHERE e2.level = ?
+                        AND s2.state > 0
+                        AND TRIM(COALESCE(e2.english, '')) <> ''
+                        AND TRIM(COALESCE(e2.chinese, '')) <> ''
+                      ORDER BY RANDOM() LIMIT ?
+                  )
+                ORDER BY e.voc_id, e.sense_key
+            """, (level, level, int(limit))).fetchall()
         return [dict(row) for row in rows]
 
-    def _available_count(self, level):
-        with self._connect() as conn:
-            return conn.execute("""
-                SELECT COUNT(*)
-                FROM word_examples e
-                INNER JOIN study_list s ON s.voc_id = e.voc_id
-                WHERE e.level = ?
-                  AND s.state > 0
-            """, (level,)).fetchone()[0]
+    @staticmethod
+    def _sense_header(item):
+        parts = ["义项 %s" % (item.get("sense_key") or "1")]
+        text = str(item.get("sense_text") or "").strip()
+        if text:
+            parts.append(text)
+        hits = int(item.get("ielts_hits") or 0)
+        if hits:
+            parts.append("雅思真题出现 %s 次" % hits)
+        return " · ".join(parts)
 
     def _log(self, item, mode, correct, started):
         elapsed = max(0, int((time.monotonic() - started) * 1000))
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             now = int(time.time())
             is_correct = int(bool(correct))
             voc_id = str(item["voc_id"])
+            sense_key = str(item.get("sense_key") or "1")
             conn.execute("""
                 INSERT INTO sentence_practice_log
                     (example_id, voc_id, mode, correct, duration_ms, practiced_at)
@@ -116,8 +147,8 @@ class SentencePractice:
 
             previous = conn.execute("""
                 SELECT streak FROM sentence_context_state
-                WHERE voc_id = ? AND mode = ?
-            """, (voc_id, mode)).fetchone()
+                WHERE voc_id = ? AND mode = ? AND sense_key = ?
+            """, (voc_id, mode, sense_key)).fetchone()
             previous_streak = int(previous["streak"]) if previous else 0
             if is_correct:
                 streak = previous_streak + 1
@@ -129,27 +160,26 @@ class SentencePractice:
             level = item.get("level") or "simple"
             conn.execute("""
                 INSERT INTO sentence_context_state
-                    (voc_id, mode, level, streak, interval_days, due_at,
+                    (voc_id, mode, sense_key, level, streak, interval_days, due_at,
                      last_correct, last_practiced_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(voc_id, mode) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(voc_id, mode, sense_key) DO UPDATE SET
                     level=excluded.level,
                     streak=excluded.streak,
                     interval_days=excluded.interval_days,
                     due_at=excluded.due_at,
                     last_correct=excluded.last_correct,
                     last_practiced_at=excluded.last_practiced_at
-            """, (voc_id, mode, level, streak, interval_days,
+            """, (voc_id, mode, sense_key, level, streak, interval_days,
                   now + interval_days * 86400, is_correct, now))
             conn.commit()
         return elapsed
 
     @staticmethod
     def _target_form(word, sentence):
-        word = str(word or "").strip()
-        if not word:
+        pattern = inflection_pattern(word)
+        if not pattern:
             return None
-        pattern = r"(?<![A-Za-z])" + re.escape(word) + r"(?:s|es|ed|d|ing)?(?![A-Za-z])"
         match = re.search(pattern, sentence, re.IGNORECASE)
         return match.group(0) if match else None
 
@@ -177,7 +207,7 @@ class SentencePractice:
                 r"(?<![A-Za-z])" + re.escape(target_form) + r"(?![A-Za-z])",
                 "________", sentence, count=1, flags=re.IGNORECASE
             )
-            print("\n[%s/%s]" % (index, len(items)))
+            print("\n[%s/%s] %s" % (index, len(items), self._sense_header(item)))
             print(blanked)
             print("中文：%s" % item["chinese"])
             started = time.monotonic()
@@ -194,7 +224,7 @@ class SentencePractice:
                 print("完整句子：%s" % sentence)
 
     def _distractors(self, target, count=3):
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             rows = conn.execute("""
                 SELECT vocabulary FROM study_list
                 WHERE vocabulary IS NOT NULL AND TRIM(vocabulary) <> ''
@@ -212,7 +242,8 @@ class SentencePractice:
             if len(options) < 2:
                 print("学习列表单词太少，无法生成听力选项。")
                 return
-            print("\n[%s/%s] 请听句子，选择听到的目标词：" % (index, len(items)))
+            print("\n[%s/%s] %s" % (index, len(items), self._sense_header(item)))
+            print("请听句子，选择听到的目标词：")
             for number, option in enumerate(options, 1):
                 print("  %s. %s" % (number, option))
             try:
@@ -240,7 +271,7 @@ class SentencePractice:
     def _run_translate(self, items):
         print("\n中译英：根据中文翻译写出完整英文句子。输入 q 返回。")
         for index, item in enumerate(items, 1):
-            print("\n[%s/%s]" % (index, len(items)))
+            print("\n[%s/%s] %s" % (index, len(items), self._sense_header(item)))
             print("中文：%s" % item["chinese"])
             started = time.monotonic()
             answer = self._answer_prompt("英文句子: ")
@@ -257,14 +288,14 @@ class SentencePractice:
     def _load_due_context(self, limit=15):
         """Return due word/mode contexts; one state per word and practice mode."""
         now = int(time.time())
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute("""
-                SELECT e.id AS example_id, e.voc_id, e.level, e.english,
-                       e.chinese, e.collocations, s.vocabulary,
+                SELECT e.id AS example_id, e.voc_id, e.level, e.sense_key, e.sense_text,
+                       e.ielts_hits, e.english, e.chinese, e.collocations, s.vocabulary,
                        c.mode, c.streak, c.interval_days, c.due_at
                 FROM sentence_context_state c
                 INNER JOIN word_examples e
-                    ON e.voc_id = c.voc_id AND e.level = c.level
+                    ON e.voc_id = c.voc_id AND e.level = c.level AND e.sense_key = c.sense_key
                 INNER JOIN study_list s ON s.voc_id = c.voc_id
                 WHERE c.due_at <= ?
                 ORDER BY c.due_at ASC, c.streak ASC
@@ -300,7 +331,7 @@ class SentencePractice:
         print("\n" + "=" * 56)
         print("句子训练统计")
         print("=" * 56)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute("""
                 SELECT mode, COUNT(*) AS total, SUM(correct) AS correct,
                        AVG(duration_ms) AS avg_ms
@@ -374,5 +405,7 @@ class SentencePractice:
                 print("当前难度还没有可练习的例句。")
                 print("先运行：python sentence_examples.py --limit 20")
                 continue
-            print("本轮抽取 %s 条句子，练习结果单独统计，不改变 FSRS 复习计划。" % len(items))
+            print("本轮抽取 %s 个单词，共 %s 句（多义词会列出每个常考义项的句子）。" %
+                  (len({item["voc_id"] for item in items}), len(items)))
+            print("练习结果单独统计，不改变 FSRS 复习计划。")
             runner(items)

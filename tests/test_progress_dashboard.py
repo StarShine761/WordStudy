@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ class ProgressDashboardTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "study.db"
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("""
                 CREATE TABLE study_list (
                     voc_id TEXT, vocabulary TEXT, state INTEGER, due_at INTEGER
@@ -48,6 +49,7 @@ class ProgressDashboardTests(unittest.TestCase):
             ])
             conn.execute("INSERT INTO sentence_context_state VALUES ('1', 'fill', 9000)")
             conn.execute("INSERT INTO review_log VALUES ('2', 3, 9500, 0)")
+            conn.commit()
 
     def tearDown(self):
         self.temp.cleanup()
@@ -65,7 +67,7 @@ class ProgressDashboardTests(unittest.TestCase):
 
     def test_missing_optional_tables_are_safe(self):
         empty_db = Path(self.temp.name) / "empty.db"
-        with sqlite3.connect(empty_db):
+        with closing(sqlite3.connect(empty_db)):
             pass
         data = ProgressDashboard(empty_db).snapshot(now=10000)
         self.assertEqual(data["vocabulary"]["total"], 0)
