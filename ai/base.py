@@ -16,7 +16,8 @@ class OpenAICompatibleClient:
         self.model = str(model).strip()
         self.timeout = timeout
 
-    def chat_json(self, system_prompt, user_prompt, temperature=0.3):
+    def chat_json(self, system_prompt, user_prompt, temperature=0.3,
+                  max_tokens=None, extra_payload=None):
         url = self.base_url
         if not url.endswith("/chat/completions"):
             url += "/chat/completions"
@@ -24,6 +25,10 @@ class OpenAICompatibleClient:
                    "response_format": {"type": "json_object"},
                    "messages": [{"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt}]}
+        if max_tokens:
+            payload["max_tokens"] = int(max_tokens)
+        if extra_payload:
+            payload.update(extra_payload)
         request = urllib.request.Request(
             url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Authorization": "Bearer " + self.api_key,

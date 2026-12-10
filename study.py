@@ -428,9 +428,30 @@ class WordStudyApp:
                 phonetic_us TEXT,
                 add_date TEXT,
                 wrong_count INTEGER DEFAULT 1,
-                last_wrong_date TEXT
+                last_wrong_date TEXT,
+                last_wrong_ts INTEGER,
+                last_correct_ts INTEGER,
+                last_action TEXT
             )
         ''')
+        
+        # 兼容旧库：补齐错题本排序所需的列
+        existing_cols = {
+            row[1] for row in cursor.execute('PRAGMA table_info(wrong_words)')
+        }
+        for col in ('last_wrong_ts', 'last_correct_ts'):
+            if col not in existing_cols:
+                cursor.execute(f'ALTER TABLE wrong_words ADD COLUMN {col} INTEGER')
+        if 'last_action' not in existing_cols:
+            cursor.execute('ALTER TABLE wrong_words ADD COLUMN last_action TEXT')
+            # 按已有时间戳回填：最后一次答对晚于最后一次答错的记为 correct
+            cursor.execute('''
+                UPDATE wrong_words
+                SET last_action = CASE
+                    WHEN last_correct_ts IS NOT NULL
+                         AND last_correct_ts > COALESCE(last_wrong_ts, 0)
+                    THEN 'correct' ELSE 'wrong' END
+            ''')
         
         conn.commit()
         conn.close()
@@ -654,7 +675,7 @@ class WordStudyApp:
         return added
 
     def get_today_study_words(self) -> List[Dict]:
-        """获取本次学习队列（新词 + 复习每轮最多 60 词，到期词按错误次数优先，不足 40 从已学词补足）"""
+        """获取本次学习队列（今日未学新词 + 到期复习，每轮最多 60 词）"""
         return self.get_session_words()
 
     def get_today_review_words(self) -> List[Dict]:
@@ -677,11 +698,9 @@ class WordStudyApp:
             [(item.card.voc_id, item.card.vocabulary) for item in items]
         )
         flags = {str(item.card.voc_id): item.is_new for item in items}
-        extra_flags = {str(item.card.voc_id): item.is_extra for item in items}
         for word in enriched:
             word['voc_id'] = word['vc_id']
             word['is_new'] = flags.get(str(word['vc_id']), False)
-            word['is_extra'] = extra_flags.get(str(word['vc_id']), False)
         return enriched
 
     def get_practice_words(self, max_count: int = None,
@@ -729,11 +748,12 @@ class WordStudyApp:
         total = self.get_session_stats()['total']
         if total == 0:
             print("学习列表还是空的，暂时没有单词可学")
-            print("先用「7. 搜索并添加单词」把想学的词加入学习列表")
+            print("先用「9.1 搜索并添加单词」把想学的词加入学习列表")
             return 0
         print(f"今天没有到期单词，也没有可学的新词（待{action}）")
-        print("到期复习会按 FSRS 计划出现；现在可以用「10. 自由练习」巩固已学单词，"
-              "或用「7. 搜索并添加单词」添加新词")
+        print("当天已正式复习过的词不会重复出现；到期复习会按 FSRS 计划出现。")
+        print("现在可以用「10. 自由练习」巩固已学单词，"
+              "或用「9.1 搜索并添加单词」添加新词")
         return total
 
     def _fallback_practice(self, action: str = "学习"):
@@ -870,6 +890,11 @@ class WordStudyApp:
                 conn.commit()
             else:
                 was_leech = bool(card.is_leech)
+                if not practice and card.state > 0:
+                    # 当天已正式复习过，或当前并未到期：只记练习日志，不再改动 FSRS
+                    if (srs_store.reviewed_today(conn, voc_id, today)
+                            or not card.due_at or card.due_at > now):
+                        practice = True
                 if practice:
                     srs_store.log_review(
                         conn, voc_id, rating, now, today, card.state,
@@ -890,7 +915,9 @@ class WordStudyApp:
         finally:
             conn.close()
 
-        if not correct:
+        if correct:
+            self.mark_wrong_word_correct(voc_id)
+        else:
             self.add_to_wrong_words(voc_id)
         if result and result.get('is_leech') and not was_leech:
             print("该词已标记为顽固单词，建议用「自由练习」反复巩固")
@@ -1024,11 +1051,6 @@ class WordStudyApp:
                 return user_choice
             print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 6 表示太简单，或输入 9 重新播放，或输入 0 返回")
     
-    def _print_extra_hint(self, words: List[Dict]):
-        extra = sum(1 for word in words if word.get('is_extra'))
-        if extra:
-            print(f"提示：其中 {extra} 个为补充复习词（新词 + 到期复习不足 40 时，从已学词中抽取）")
-
     def mode_english_to_chinese(self):
         """模式1: 看英文，选择中文（选择题模式）"""
         print("\n" + "="*60)
@@ -1041,7 +1063,7 @@ class WordStudyApp:
             study_words, practice_mode = self._fallback_practice("学习")
             if not study_words:
                 return
-        self._print_extra_hint(study_words)
+
         
         correct_count = 0
         total_count = len(study_words)
@@ -1083,7 +1105,7 @@ class WordStudyApp:
             review_words, practice_mode = self._fallback_practice("复习")
             if not review_words:
                 return
-        self._print_extra_hint(review_words)
+
         
         correct_count = 0
         total_count = len(review_words)
@@ -1126,7 +1148,7 @@ class WordStudyApp:
             review_words, practice_mode = self._fallback_practice("复习")
             if not review_words:
                 return
-        self._print_extra_hint(review_words)
+
         
         correct_count = 0
         total_count = len(review_words)
@@ -1182,7 +1204,7 @@ class WordStudyApp:
             study_words, practice_mode = self._fallback_practice("学习")
             if not study_words:
                 return
-        self._print_extra_hint(study_words)
+
         
         correct_count = 0
         total_count = len(study_words)
@@ -1217,6 +1239,7 @@ class WordStudyApp:
     def add_to_wrong_words(self, voc_id: str):
         """将单词添加到错题本"""
         today = datetime.now().strftime('%Y%m%d')
+        now = int(time.time())
         
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
@@ -1238,17 +1261,43 @@ class WordStudyApp:
         if existing:
             cursor.execute('''
                 UPDATE wrong_words 
-                SET wrong_count = ?, last_wrong_date = ?
+                SET wrong_count = ?, last_wrong_date = ?, last_wrong_ts = ?,
+                    last_action = 'wrong'
                 WHERE voc_id = ?
-            ''', (existing[1] + 1, today, voc_id))
+            ''', (existing[1] + 1, today, now, voc_id))
         else:
             cursor.execute('''
-                INSERT INTO wrong_words (voc_id, vocabulary, interpretation, phonetic_us, add_date, last_wrong_date)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', (voc_id, vocabulary, interpretation, phonetic_us, today, today))
+                INSERT INTO wrong_words (voc_id, vocabulary, interpretation, phonetic_us, add_date, last_wrong_date, last_wrong_ts, last_action)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'wrong')
+            ''', (voc_id, vocabulary, interpretation, phonetic_us, today, today, now))
         
         conn.commit()
         conn.close()
+    
+    def mark_wrong_word_correct(self, voc_id: str):
+        """记录错题本中的单词已答对，降低其在错题本中的排序优先级"""
+        conn = sqlite3.connect(self.study_db_path)
+        try:
+            conn.execute(
+                "UPDATE wrong_words SET last_correct_ts = ?, last_action = 'correct' "
+                "WHERE voc_id = ?",
+                (int(time.time()), voc_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    
+    def _wrong_words_priority_sql(self) -> str:
+        """错题本排序：未答对的词按最近错误时间从新到旧；
+        答对过的词全部排到后面，且越晚答对的越靠后"""
+        return '''
+            CASE WHEN last_action = 'correct' THEN 1 ELSE 0 END,
+            CASE WHEN last_action = 'correct' THEN last_correct_ts END ASC,
+            COALESCE(last_wrong_ts, 0) DESC,
+            last_wrong_date DESC,
+            wrong_count DESC,
+            id DESC
+        '''
     
     def get_today_wrong_words(self) -> List[Dict]:
         """获取今日易错单词"""
@@ -1256,11 +1305,12 @@ class WordStudyApp:
         conn = sqlite3.connect(self.study_db_path)
         cursor = conn.cursor()
         
-        cursor.execute('''
-            SELECT voc_id, vocabulary, interpretation, phonetic_us, wrong_count 
+        cursor.execute(f'''
+            SELECT voc_id, vocabulary, interpretation, phonetic_us, wrong_count,
+                   last_wrong_ts, last_correct_ts, last_action
             FROM wrong_words 
             WHERE last_wrong_date = ?
-            ORDER BY wrong_count DESC
+            ORDER BY {self._wrong_words_priority_sql()}
         ''', (today,))
         
         words = []
@@ -1270,21 +1320,23 @@ class WordStudyApp:
                 'vocabulary': row[1],
                 'interpretation': row[2],
                 'phonetic_us': row[3],
-                'wrong_count': row[4]
+                'wrong_count': row[4],
+                'corrected': row[7] == 'correct',
             })
         
         conn.close()
         return words
     
     def get_all_wrong_words(self) -> List[Dict]:
-        """获取所有易错单词（按最后错误日期排序）"""
+        """获取所有易错单词（答对过的词排后面，其余按最近错误时间排序）"""
         conn = sqlite3.connect(self.study_db_path)
         cursor = conn.cursor()
         
-        cursor.execute('''
-            SELECT voc_id, vocabulary, interpretation, phonetic_us, wrong_count, last_wrong_date 
+        cursor.execute(f'''
+            SELECT voc_id, vocabulary, interpretation, phonetic_us, wrong_count,
+                   last_wrong_date, last_wrong_ts, last_correct_ts, last_action
             FROM wrong_words 
-            ORDER BY last_wrong_date DESC
+            ORDER BY {self._wrong_words_priority_sql()}
         ''')
         
         words = []
@@ -1295,7 +1347,8 @@ class WordStudyApp:
                 'interpretation': row[2],
                 'phonetic_us': row[3],
                 'wrong_count': row[4],
-                'last_wrong_date': row[5]
+                'last_wrong_date': row[5],
+                'corrected': row[8] == 'correct',
             })
         
         conn.close()
@@ -1319,7 +1372,8 @@ class WordStudyApp:
                     print(f"   音标: {word['phonetic_us']}")
                 print("   释义: "
                       f"{format_meaning(word['interpretation'], cont_prefix='         ')}")
-                print(f"   错误次数: {word['wrong_count']}")
+                print(f"   错误次数: {word['wrong_count']}"
+                      f"{'   已答对' if word.get('corrected') else ''}")
             
             print("\n" + "="*60)
             print("[播放:输入编号] [复习:r] [返回:0]")
@@ -1328,7 +1382,7 @@ class WordStudyApp:
             if choice == '0':
                 break
             elif choice.lower() == 'r':
-                self.review_wrong_words(words)
+                self.review_wrong_words(words, source='today')
                 break
             else:
                 try:
@@ -1360,7 +1414,8 @@ class WordStudyApp:
                     print(f"   音标: {word['phonetic_us']}")
                 print("   释义: "
                       f"{format_meaning(word['interpretation'], cont_prefix='         ')}")
-                print(f"   错误次数: {word['wrong_count']}")
+                print(f"   错误次数: {word['wrong_count']}"
+                      f"{'   已答对' if word.get('corrected') else ''}")
                 print(f"   最后错误: {word['last_wrong_date']}")
             
             print("\n" + "="*60)
@@ -1370,7 +1425,7 @@ class WordStudyApp:
             if choice == '0':
                 break
             elif choice.lower() == 'r':
-                self.review_wrong_words(words)
+                self.review_wrong_words(words, source='all')
                 break
             else:
                 try:
@@ -1384,8 +1439,8 @@ class WordStudyApp:
                 except ValueError:
                     print("请输入有效的编号")
     
-    def review_wrong_words(self, words: List[Dict]):
-        """复习错题单词"""
+    def review_wrong_words(self, words: List[Dict], source: str = 'today'):
+        """复习错题单词；每轮开始前重新按最新优先级取词"""
         if not words:
             print("没有要复习的错题")
             return
@@ -1405,7 +1460,16 @@ class WordStudyApp:
             
             if choice == '0':
                 break
-            elif choice == '1':
+            if choice not in {'1', '2', '3', '4'}:
+                print("无效选择")
+                continue
+            # 每次开始一轮复习都重新取词，刚答对的词会立即排到后面
+            words = (self.get_today_wrong_words() if source == 'today'
+                     else self.get_all_wrong_words())
+            if not words:
+                print("没有要复习的错题")
+                break
+            if choice == '1':
                 self.mode_english_to_chinese_with_words(words)
             elif choice == '2':
                 self.mode_listen_to_chinese_with_words(words)
@@ -1413,8 +1477,6 @@ class WordStudyApp:
                 self.mode_chinese_to_spelling_with_words(words)
             elif choice == '4':
                 self.mode_chinese_to_english_with_words(words)
-            else:
-                print("无效选择")
     
     def mode_english_to_chinese_with_words(self, words: List[Dict], practice=None):
         """指定单词列表的看英选中模式；practice=None 时按到期状态自动判断"""
@@ -1593,18 +1655,18 @@ class WordStudyApp:
             print("\n" + "="*60)
             print("错题本")
             print("="*60)
-            print("1. 查看今日易错单词")
-            print("2. 查看所有易错单词")
+            print("7.1 查看今日易错单词")
+            print("7.2 查看所有易错单词")
             print("0. 返回")
             print("="*60)
             
-            choice = input("请选择 (0-2): ").strip()
+            choice = input("请选择 (0/7.1/7.2): ").strip()
             
             if choice == '0':
                 break
-            elif choice == '1':
+            elif choice in {'7.1', '1'}:
                 self.view_today_wrong_words()
-            elif choice == '2':
+            elif choice in {'7.2', '2'}:
                 self.view_all_wrong_words()
             else:
                 print("无效选择")
@@ -1679,16 +1741,27 @@ class WordStudyApp:
         return phrases
     
     def play_today_words(self):
-        """播放今日复习单词及例句"""
+        """播放今日新增单词及例句"""
         print("\n" + "="*60)
-        print("\033[1;32m播放今日复习单词及例句\033[0m")
+        print("\033[1;32m播放今日新增单词\033[0m")
         print("="*60)
         print("按 Ctrl+C 退出播放")
         print("="*60)
-        
-        words = self.get_today_review_words()
+
+        today = datetime.now().strftime('%Y%m%d')
+        conn = sqlite3.connect(self.study_db_path)
+        try:
+            rows = conn.execute(
+                "SELECT voc_id, vocabulary FROM study_list "
+                "WHERE add_date = ? ORDER BY voc_id",
+                (today,)
+            ).fetchall()
+        finally:
+            conn.close()
+        words = self.enrich_words(rows)
         if not words:
-            self._print_empty_session_hint("复习")
+            print("今天还没有新增单词")
+            print("先用「9.1 搜索并添加单词」把想学的词加入学习列表")
             return
         
         import time
@@ -2335,18 +2408,18 @@ class WordStudyApp:
             print("\n" + "="*60)
             print("搜索并添加单词")
             print("="*60)
-            print("7.1 直接搜索单词")
-            print("7.2 从PDF导入单词")
+            print("1. 直接搜索单词")
+            print("2. 从PDF导入单词")
             print("0. 返回")
             print("="*60)
 
-            choice = input("请选择 (7.1/7.2/0): ").strip()
+            choice = input("请选择 (1/2/0): ").strip()
 
             if choice == '0':
                 break
-            elif choice in ('7.1', '1'):
+            elif choice == '1':
                 self.interactive_search()
-            elif choice in ('7.2', '2'):
+            elif choice == '2':
                 self.import_words_from_pdf()
             else:
                 print("无效选择")
@@ -2837,7 +2910,7 @@ class WordStudyApp:
         if confirm != 'y':
             if new_words:
                 print(f"已新增到本地词库的 {len(new_words)} 个单词会保留，"
-                      "之后可在 7.1 中搜索添加")
+                      "之后可在 9.1 中搜索添加")
             print("已取消导入")
             return
 
@@ -2924,10 +2997,8 @@ class WordStudyApp:
                       f"未学 {stats['new_today_pending']}")
             session_total = stats['session_new'] + stats['session_review']
             if session_total:
-                extra_text = (f" + 补充 {stats['extra_available']}"
-                              if stats['extra_available'] else "")
                 print(f"本次学习：新词 {stats['session_new']} + 复习 {stats['session_due']}"
-                      f"{extra_text} = {session_total} 词（每轮上限 60，到期词优先错误多的）")
+                      f" = {session_total} 词（每轮上限 60，只含今日新词和到期词）")
                 if stats['due_remaining']:
                     print(f"本轮后还有 {stats['due_remaining']} 个到期词，再次进入学习会继续复习")
             print("="*60)
@@ -2935,17 +3006,15 @@ class WordStudyApp:
             print("2. 听音选中 (听发音选中文)")
             print("3. 看中拼写英")
             print("4. 看中选英")
-            print("5. 语音播放")
-            print("6. 错题本")
-            print("7. 搜索并添加单词")
+            print("5. 句子训练 (填空 / 听力 / 中译英)")
+            print("6. 语音播放")
+            print("7. 错题本")
             print("8. 雅思阅读训练")
             print("9. 其他设置")
             print("10. 自由练习 (不影响复习计划)")
-            print("11. 句子训练 (填空 / 听力 / 中译英)")
-            print("0. 退出")
             print("="*60)
             
-            choice = input("请选择 (0-11): ").strip()
+            choice = input("请选择 (1-10): ").strip()
             
             if choice == '0':
                 print("\n再见!")
@@ -2959,20 +3028,18 @@ class WordStudyApp:
             elif choice == '4':
                 self.mode_chinese_to_english()
             elif choice == '5':
-                self.audio_playback_menu()
+                from trainers.sentence_practice import SentencePractice
+                SentencePractice(self).run()
             elif choice == '6':
-                self.wrong_words_menu()
+                self.audio_playback_menu()
             elif choice == '7':
-                self.search_add_menu()
+                self.wrong_words_menu()
             elif choice == '8':
                 self.reading_practice()
             elif choice == '9':
                 self.other_settings_menu()
             elif choice == '10':
                 self.free_practice_menu()
-            elif choice == '11':
-                from trainers.sentence_practice import SentencePractice
-                SentencePractice(self).run()
             else:
                 print("无效选择")
 
@@ -3001,7 +3068,7 @@ class WordStudyApp:
         words = self.get_practice_words(self.study_count, source=source_key)
         if not words:
             if source_key == 'new':
-                print("今天还没有导入新词，先用「7. 搜索并添加单词」导入，或改练正常复习词")
+                print("今天还没有导入新词，先用「9.1 搜索并添加单词」导入，或改练正常复习词")
             else:
                 print("还没有已学过的复习词，先用模式 1-4 学几个新词")
             return
@@ -3054,21 +3121,21 @@ class WordStudyApp:
             print("\n" + "="*60)
             print("语音播放")
             print("="*60)
-            print("5.1 今日例句")
-            print("5.2 播放今日复习单词及例句")
-            print("5.3 听英语故事")
+            print("6.1 今日例句")
+            print("6.2 播放今日新增单词")
+            print("6.3 听英语故事")
             print("0. 返回")
             print("="*60)
-            
-            choice = input("请选择 (0/5.1/5.2/5.3): ").strip()
-            
+
+            choice = input("请选择 (0/6.1/6.2/6.3): ").strip()
+
             if choice == '0':
                 break
-            elif choice == '5.1' or choice == '1':
+            elif choice in {'6.1', '1'}:
                 self.view_today_phrases()
-            elif choice == '5.2' or choice == '2':
+            elif choice in {'6.2', '2'}:
                 self.play_today_words()
-            elif choice == '5.3' or choice == '3':
+            elif choice in {'6.3', '3'}:
                 self.play_english_story()
             else:
                 print("无效选择")
@@ -3163,21 +3230,24 @@ class WordStudyApp:
             print("\n" + "="*60)
             print("其他设置")
             print("="*60)
-            print("9.1 查看今日添加的单词")
-            print("9.2 设置自由练习数量")
-            print(f"9.3 设置目标记忆保持率 (当前 {self.desired_retention:.2f})")
+            print("9.1 搜索并添加单词")
+            print("9.2 查看今日添加的单词")
+            print("9.3 设置自由练习数量")
+            print(f"9.4 设置目标记忆保持率 (当前 {self.desired_retention:.2f})")
             print("0. 返回")
             print("="*60)
             
-            choice = input("请选择 (0/9.1/9.2/9.3): ").strip()
+            choice = input("请选择 (0/9.1/9.2/9.3/9.4): ").strip()
             
             if choice == '0':
                 break
-            elif choice == '9.1' or choice == '1':
+            elif choice in {'9.1', '1'}:
+                self.search_add_menu()
+            elif choice in {'9.2', '2'}:
                 self.view_today_added_words()
-            elif choice == '9.2' or choice == '2':
+            elif choice in {'9.3', '3'}:
                 self.set_study_count()
-            elif choice == '9.3' or choice == '3':
+            elif choice in {'9.4', '4'}:
                 self.set_desired_retention()
             else:
                 print("无效选择")
@@ -3188,7 +3258,7 @@ class WordStudyApp:
         print("设置自由练习数量")
         print("="*60)
         print(f"当前设置: 自由练习每次 {self.study_count} 个单词")
-        print("说明: 模式1-4按「新词 + 到期复习每轮最多60词，到期词优先错误次数多的，不足40从已学词补足」自动安排，不受此设置影响")
+        print("说明: 模式1-4只安排今日未学新词和当天到期词，每轮最多60词；当天已正式复习过的词不会重复计入 FSRS，不受此设置影响")
         print("\n请输入新的数量 (1-50，输入0返回):")
         
         try:

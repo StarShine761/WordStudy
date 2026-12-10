@@ -171,13 +171,12 @@ class SpellingResultTests(unittest.TestCase):
                          return_value=[self.word]),
             patch.object(self.app, 'speak'),
             patch.object(self.app, 'record_review'),
-            patch.object(self.app, '_print_extra_hint'),
             patch.object(self.app, '_normalize_word', side_effect=lambda w: w),
             patch.object(self.app, 'is_card_due', return_value=True),
             patch('builtins.input', return_value=answer),
         ]
         with patches[0], patches[1], patches[2], patches[3], \
-                patches[4], patches[5], patches[6], \
+                patches[4], patches[5], \
                 patch('builtins.print') as printed:
             if with_words:
                 self.app.mode_chinese_to_spelling_with_words([self.word])

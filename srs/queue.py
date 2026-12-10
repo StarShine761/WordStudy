@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Session building: at most 60 cards per session, hardest due reviews first."""
+"""Session building: at most 60 cards per session, due reviews only."""
 
 import random
 from dataclasses import dataclass, field
 
 from . import store
 
-MIN_SESSION_SIZE = 40
 MAX_SESSION_SIZE = 60
 
 
@@ -14,7 +13,6 @@ MAX_SESSION_SIZE = 60
 class QueueItem:
     card: store.CardRow
     is_new: bool
-    is_extra: bool = False
 
 
 @dataclass
@@ -22,7 +20,6 @@ class SessionPlan:
     items: list = field(default_factory=list)
     due_total: int = 0
     new_total: int = 0
-    extra_total: int = 0
     mandatory_total: int = 0
     mandatory_pending: int = 0
 
@@ -44,12 +41,11 @@ def _interleave(due, new):
 
 
 def build_session(conn, now, today):
-    # A session is capped at MAX_SESSION_SIZE cards. Today's imports go first,
-    # then the unlearned backlog, then due reviews ordered by wrong-answer
-    # count. Cards answered today are no longer due, so running the session
-    # again the same day continues with the due words not yet reviewed. When
-    # the total is below MIN_SESSION_SIZE, learned cards fill the gap.
-    mandatory = store.today_imported_cards(conn, today)[:MAX_SESSION_SIZE]
+    # A session is capped at MAX_SESSION_SIZE cards. Only today's unstudied
+    # imports, the unlearned backlog, and cards that are actually due are
+    # included. Cards reviewed today are excluded, so running a session again
+    # the same day cannot schedule the same word twice.
+    mandatory = store.today_new_cards(conn, today)[:MAX_SESSION_SIZE]
     budget = MAX_SESSION_SIZE - len(mandatory)
 
     new = store.new_cards(conn, today, budget, exclude_today=True)
@@ -62,23 +58,12 @@ def build_session(conn, now, today):
         [QueueItem(card, False) for card in due],
         [QueueItem(card, True) for card in new],
     )
-
-    extra = []
-    missing = MIN_SESSION_SIZE - len(items)
-    if missing > 0:
-        taken = [item.card.voc_id for item in items]
-        extra = store.extra_cards(
-            conn, today, missing, taken, exclude_today=True
-        )
-        items.extend(QueueItem(card, False, True) for card in extra)
-
     random.shuffle(items)
 
     return SessionPlan(
         items=items,
         due_total=len(due),
         new_total=len(mandatory) + len(new),
-        extra_total=len(extra),
         mandatory_total=len(mandatory),
         mandatory_pending=len(store.today_new_cards(conn, today)),
     )
@@ -97,7 +82,6 @@ def session_stats(conn, now, today):
         "session_new": plan.new_total,
         "session_due": plan.due_total,
         "due_remaining": max(0, store.count_due(conn, now, today) - plan.due_total),
-        "session_review": plan.due_total + plan.extra_total,
-        "extra_available": plan.extra_total,
+        "session_review": plan.due_total,
         "total": total_cards,
     }

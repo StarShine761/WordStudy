@@ -109,20 +109,6 @@ def count_due(conn, now, today):
     ).fetchone()[0]
 
 
-def today_imported_cards(conn, today):
-    """All cards imported today; every session today must include them."""
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        f"""
-        SELECT {_COLUMNS} FROM study_list s
-        WHERE s.add_date = ?
-        ORDER BY s.id ASC
-        """,
-        (today,),
-    ).fetchall()
-    return [CardRow(**dict(row)) for row in rows]
-
-
 def today_new_cards(conn, today):
     """Cards imported today and not yet studied."""
     conn.row_factory = sqlite3.Row
@@ -168,46 +154,6 @@ def new_cards(conn, today, limit=None, exclude_today=False):
     return [CardRow(**dict(row)) for row in rows]
 
 
-def extra_cards(conn, today, limit, exclude_ids=(), exclude_today=False):
-    """Learned cards used to top up a daily session.
-
-    Today's reviewed cards are preferred, then the pool is shuffled so that
-    repeated sessions in one day do not replay the same words in the same
-    order.
-    """
-    if limit <= 0:
-        return []
-    exclude = [str(voc_id) for voc_id in exclude_ids]
-    placeholders = ",".join("?" * len(exclude))
-    exclude_sql = f"AND s.voc_id NOT IN ({placeholders})" if exclude else ""
-    if exclude_today:
-        exclude_sql += " AND (s.add_date IS NULL OR s.add_date <> ?)"
-    params = [today, *exclude]
-    if exclude_today:
-        params.append(today)
-    params.append(limit)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        f"""
-        SELECT {_QUALIFIED_COLUMNS} FROM study_list s
-        LEFT JOIN (
-            SELECT voc_id,
-                   MAX(CASE WHEN local_date = ? THEN 1 ELSE 0 END) AS seen_today
-            FROM review_log
-            WHERE is_practice = 0
-            GROUP BY voc_id
-        ) h ON h.voc_id = s.voc_id
-        WHERE s.state > 0
-          {exclude_sql}
-        ORDER BY COALESCE(h.seen_today, 0) DESC,
-                 RANDOM()
-        LIMIT ?
-        """,
-        params,
-    ).fetchall()
-    return [CardRow(**dict(row)) for row in rows]
-
-
 def count_new_total(conn):
     return conn.execute("SELECT COUNT(*) FROM study_list WHERE state = 0").fetchone()[0]
 
@@ -220,6 +166,18 @@ def is_due(conn, voc_id, now):
         return False
     state, due_at = row
     return bool(state and due_at and due_at <= now)
+
+
+def reviewed_today(conn, voc_id, today):
+    """True when the card has already had a scheduled review today."""
+    return conn.execute(
+        """
+        SELECT 1 FROM review_log
+        WHERE voc_id = ? AND local_date = ? AND is_practice = 0
+        LIMIT 1
+        """,
+        (voc_id, today),
+    ).fetchone() is not None
 
 
 def log_review(conn, voc_id, rating, now, today, state_before,
