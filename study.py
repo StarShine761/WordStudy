@@ -924,7 +924,7 @@ class WordStudyApp:
         return result
 
     def _ask_quiz(self, word: Dict, kind: str = 'interpretation',
-                  allow_replay: bool = False, reveal_word: bool = False):
+                  reveal_word: bool = False):
         """正确项在 1-4 中随机（4=以上三个都不对）；返回 None 表示用户选择返回"""
         correct_slot = random.randint(1, 4)
         options = self.build_quiz_options(
@@ -989,19 +989,13 @@ class WordStudyApp:
         hint = False
         # 选项 4 后已留一个空行，这里不再额外加空行，
         # 让「请选择」与上方内容的间距和每个选项之间的间距一致
-        prompt = (
-            "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): "
-            if allow_replay else "请选择 (1/2/3/4, 6=太简单, 0=返回): "
-        )
+        prompt = "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): "
         while True:
-            if allow_replay:
-                choice = self._prompt_choice_with_replay(prompt)
-            else:
-                choice = self._prompt_choice(prompt)
+            choice = self._prompt_choice_with_replay(prompt)
 
             if choice == '0':
                 return None
-            if choice == '9' and allow_replay:
+            if choice == '9':
                 print("重新播放...")
                 self.speak_sync(word['vocabulary'])
                 hint = True
@@ -1160,7 +1154,17 @@ class WordStudyApp:
             print()
             
             started = time.perf_counter()
-            user_input = input("请拼写英文单词 (6=太简单, 0=返回): ").strip().lower()
+            hint = False
+            while True:
+                user_input = input(
+                    "请拼写英文单词 (6=太简单, 9=重新播放, 0=返回): "
+                ).strip().lower()
+                if user_input == '9':
+                    print("重新播放...")
+                    self.speak_sync(word['vocabulary'])
+                    hint = True
+                    continue
+                break
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
@@ -1181,7 +1185,8 @@ class WordStudyApp:
                     print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
             
             self.record_review(word, correct, duration_ms,
-                               practice=practice_mode, too_easy=too_easy)
+                               hint=hint, practice=practice_mode,
+                               too_easy=too_easy)
             
             self.speak(word['vocabulary'])
         
@@ -1217,7 +1222,7 @@ class WordStudyApp:
             
             started = time.perf_counter()
             result = self._ask_quiz(
-                word, 'interpretation', allow_replay=True, reveal_word=True
+                word, 'interpretation', reveal_word=True
             )
             if result is None:
                 print("\n返回主菜单")
@@ -1575,7 +1580,17 @@ class WordStudyApp:
             print()
             
             started = time.perf_counter()
-            user_input = input("请拼写英文单词 (6=太简单, 0=返回): ").strip().lower()
+            hint = False
+            while True:
+                user_input = input(
+                    "请拼写英文单词 (6=太简单, 9=重新播放, 0=返回): "
+                ).strip().lower()
+                if user_input == '9':
+                    print("重新播放...")
+                    self.speak_sync(word['vocabulary'])
+                    hint = True
+                    continue
+                break
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
@@ -1596,8 +1611,8 @@ class WordStudyApp:
                     print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
             
             self.record_review(
-                word, correct, duration_ms, practice=not do_schedule,
-                too_easy=too_easy,
+                word, correct, duration_ms, hint=hint,
+                practice=not do_schedule, too_easy=too_easy,
             )
             
             self.speak(word['vocabulary'])
@@ -1630,7 +1645,7 @@ class WordStudyApp:
             
             started = time.perf_counter()
             result = self._ask_quiz(
-                word, 'interpretation', allow_replay=True, reveal_word=True
+                word, 'interpretation', reveal_word=True
             )
             if result is None:
                 print("\n返回")
@@ -3012,9 +3027,10 @@ class WordStudyApp:
             print("8. 雅思阅读训练")
             print("9. 其他设置")
             print("10. 自由练习 (不影响复习计划)")
+            print("11. 新概念英语练习")
             print("="*60)
             
-            choice = input("请选择 (1-10): ").strip()
+            choice = input("请选择 (1-11): ").strip()
             
             if choice == '0':
                 print("\n再见!")
@@ -3040,6 +3056,9 @@ class WordStudyApp:
                 self.other_settings_menu()
             elif choice == '10':
                 self.free_practice_menu()
+            elif choice == '11':
+                from trainers.nce_practice import NcePractice
+                NcePractice(self, self.study_db_path, self.config_path).run()
             else:
                 print("无效选择")
 
