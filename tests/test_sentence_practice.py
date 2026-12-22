@@ -109,7 +109,7 @@ class SentencePracticeTests(unittest.TestCase):
         rows = self.practice._load_examples("simple", 10)
         self.assertEqual([row["sense_key"] for row in rows], ["1", "2"])
         self.assertEqual(self.practice._sense_header(rows[1]),
-                         "义项 2 · n. 周围状况 · 雅思真题出现 1 次")
+                         "Sense 2 · n. 周围状况 · IELTS hits 1")
 
     def test_senses_are_scheduled_separately(self):
         import time
@@ -162,7 +162,7 @@ class SentencePracticeTests(unittest.TestCase):
     def test_fill_header_hides_sense_and_word(self):
         item = self.practice._load_examples("simple", 1)[0]
         header = self.practice._sense_header(item, show_sense=False)
-        self.assertIn("义项 1", header)
+        self.assertIn("Sense 1", header)
         self.assertNotIn("环境", header)
         self.assertNotIn("environment", header)
 
@@ -172,8 +172,8 @@ class SentencePracticeTests(unittest.TestCase):
             self.practice._print_senses(item, highlight_current=True)
         calls = [str(call.args[0]).strip()
                  for call in printed.call_args_list if call.args]
-        self.assertTrue(any(line.startswith("词义：") for line in calls))
-        self.assertIn("词义：n. \033[1;33m环境\033[0m / 周围状况", calls)
+        self.assertTrue(any(line.startswith("Meaning: ") for line in calls))
+        self.assertIn("Meaning: n. \033[1;33m环境\033[0m / 周围状况", calls)
         self.assertFalse(any("（本题）" in line for line in calls))
 
     def test_all_senses_are_grouped_by_part_of_speech(self):
@@ -231,15 +231,15 @@ class SentencePracticeTests(unittest.TestCase):
                 patch("builtins.print") as printed:
             self.practice._run_translate([item])
         calls = [str(call.args[0]) for call in printed.call_args_list if call.args]
-        self.assertFalse(any(line.startswith("中文：") for line in calls))
+        self.assertFalse(any(line.startswith("Chinese:") for line in calls))
         self.assertTrue(any(line == item["chinese"] for line in calls))
         sense_index = next(
-            index for index, line in enumerate(calls) if line.startswith("词义：")
+            index for index, line in enumerate(calls) if line.startswith("Meaning: ")
         )
-        self.assertTrue(any("目标词：environment" in line for line in calls))
-        self.assertTrue(any(line.startswith("参考答案：") and "\033[1;33m" in line
+        self.assertTrue(any("Target word: environment" in line for line in calls))
+        self.assertTrue(any(line.startswith("Reference: ") and "\033[1;33m" in line
                             for line in calls))
-        self.assertTrue(any(line.strip() == "词义：n. \033[1;33m环境\033[0m / 周围状况"
+        self.assertTrue(any(line.strip() == "Meaning: n. \033[1;33m环境\033[0m / 周围状况"
                             for line in calls[sense_index:]))
 
     def test_dictionary_glosses_take_precedence_over_examples(self):
@@ -275,15 +275,15 @@ class SentencePracticeTests(unittest.TestCase):
                 patch("builtins.print") as printed:
             self.practice._run_listening([item])
         calls = [str(call.args[0]) for call in printed.call_args_list if call.args]
-        self.assertIn("词义：n. \033[1;33m环境\033[0m / 周围状况", calls)
+        self.assertIn("Meaning: n. \033[1;33m环境\033[0m / 周围状况", calls)
         self.assertFalse(any("（本题）" in line for line in calls))
-        self.assertTrue(any(line.startswith("原句：") and "\033[1;33m" in line
+        self.assertTrue(any(line.startswith("Sentence: ") and "\033[1;33m" in line
                             for line in calls))
         sentence_index = next(
-            index for index, line in enumerate(calls) if line.startswith("原句：")
+            index for index, line in enumerate(calls) if line.startswith("Sentence: ")
         )
         sense_index = next(
-            index for index, line in enumerate(calls) if line.startswith("词义：")
+            index for index, line in enumerate(calls) if line.startswith("Meaning: ")
         )
         self.assertGreater(sense_index, sentence_index)
 
@@ -307,7 +307,7 @@ class SentencePracticeTests(unittest.TestCase):
                 patch("builtins.print") as printed:
             self.practice._run_translate([item])
         calls = [str(call.args[0]) for call in printed.call_args_list if call.args]
-        self.assertIn("词义：n. \033[1;33m环境\033[0m / 周围状况", calls)
+        self.assertIn("Meaning: n. \033[1;33m环境\033[0m / 周围状况", calls)
         self.assertIn("      v. 保护", calls)
 
     def test_context_modes_are_tracked_separately(self):
@@ -337,12 +337,12 @@ class SentencePracticeTests(unittest.TestCase):
         output = " ".join(
             str(call.args[0]) for call in printed.call_args_list if call.args
         )
-        self.assertNotIn("中文：", output)
-        self.assertIn("完整句子：%s" % item["english"],
+        self.assertNotIn("Chinese:", output)
+        self.assertIn("Full sentence: %s" % item["english"],
                       re.sub(r"\x1b\[[0-9;]*m", "", output))
-        self.assertIn("翻译：%s" % item["chinese"], output)
+        self.assertIn("Translation: %s" % item["chinese"], output)
         self.assertTrue(any(
-            str(call.args[0]).startswith("完整句子：")
+            str(call.args[0]).startswith("Full sentence: ")
             and "\033[1;33m" in str(call.args[0])
             for call in printed.call_args_list if call.args
         ))
@@ -355,7 +355,7 @@ class SentencePracticeTests(unittest.TestCase):
             self.practice._run_fill([item])
         calls = [str(call.args[0]) for call in printed.call_args_list if call.args]
         self.assertTrue(any(
-            line == "词义：n. \033[1;33m环境\033[0m / 周围状况"
+            line == "Meaning: n. \033[1;33m环境\033[0m / 周围状况"
             for line in calls
         ))
         self.assertFalse(any("（本题）" in line for line in calls))

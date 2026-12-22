@@ -392,7 +392,7 @@ class DailyPassage:
                 json.dump(config, handle, ensure_ascii=False, indent=2)
             os.replace(tmp_path, self.config_path)
         except Exception as exc:
-            print(f"保存设置失败: {exc}")
+            print(f"Failed to save settings: {exc}")
 
     def _target_count(self):
         try:
@@ -439,7 +439,7 @@ class DailyPassage:
         try:
             self._run_menu()
         except KeyboardInterrupt:
-            print("\n已返回阅读菜单")
+            print("\nBack to reading menu")
 
     def _run_menu(self):
         while True:
@@ -449,34 +449,34 @@ class DailyPassage:
             review_count = sum(1 for item in targets if item["tag"] == "今日复习")
 
             print("\n" + "=" * 60)
-            print(f"{C_TITLE}每日单词短文（8.6）{C_RESET}  {self._date_display()}")
+            print(f"{C_TITLE}Daily word passage (8.6){C_RESET}  {self._date_display()}")
             print("=" * 60)
             print(
-                f"本次目标词 {len(targets)} 个 "
-                f"（新学 {new_count} / 今日复习 {review_count} / "
-                f"巩固 {max(0, len(targets) - new_count - review_count)}）"
+                f"Target words {len(targets)} "
+                f"(new {new_count} / review {review_count} / "
+                f"reinforce {max(0, len(targets) - new_count - review_count)})"
             )
             if cached:
                 print(
-                    f"今日短文：已生成《{cached['title']}》 "
-                    f"{_word_count(cached['body'])} 词"
+                    f"Today's passage: generated \"{cached['title']}\" "
+                    f"{_word_count(cached['body'])} words"
                 )
             else:
-                print("今日短文：尚未生成（每天生成一次，之后直接查看）")
+                print("Today's passage: not generated yet (one per day, then read directly)")
             key, source = self._resolve_api_key()
-            print(f"DeepSeek：{self._mask_key(key)}（{source or '未配置'}）")
+            print(f"DeepSeek: {self._mask_key(key)} ({source or 'not configured'})")
             if key and len(key) != 35:
-                print("提示：Key 长度异常，若生成失败请在菜单 4 重新粘贴")
+                print("Note: unusual key length; if generation fails, paste it again in menu 4")
             print("-" * 60)
-            print("1. 生成/查看今日短文（分栏阅读，双击查词）")
-            print("2. 重新生成今日短文（会再次调用 API）")
-            print("3. 查看本次目标词")
-            print("4. 设置 DeepSeek API Key")
-            print(f"5. 设置目标词数量（当前 {self._target_count()}）")
-            print("0. 返回")
+            print("1. Generate / read today's passage (split view, double-click lookup)")
+            print("2. Regenerate today's passage (calls the API again)")
+            print("3. View target words")
+            print("4. Set DeepSeek API key")
+            print(f"5. Set target word count (now {self._target_count()})")
+            print("0. Back")
             print("=" * 60)
 
-            choice = input("请选择 (0-5): ").strip()
+            choice = input("Select (0-5): ").strip()
             if choice == "0":
                 break
             if choice == "1":
@@ -486,7 +486,7 @@ class DailyPassage:
                     self._generate_and_display(targets)
             elif choice == "2":
                 if cached:
-                    confirm = input("确认重新生成？会再次调用 DeepSeek API (y/N): ").strip()
+                    confirm = input("Regenerate? This calls the DeepSeek API again (y/N): ").strip()
                     if confirm.lower() != "y":
                         continue
                 self._generate_and_display(targets, force=True)
@@ -497,7 +497,7 @@ class DailyPassage:
             elif choice == "5":
                 self._configure_word_count()
             else:
-                print("无效选择")
+                print("Invalid choice")
 
     # ------------------------------------------------------------ 选词
 
@@ -624,19 +624,19 @@ class DailyPassage:
 
     def _print_targets(self, targets):
         print("\n" + "=" * 60)
-        print("本次目标词")
+        print("Target words")
         print("=" * 60)
         if not targets:
-            print("学习列表为空，请先添加并学习单词。")
+            print("Study list is empty. Add and study words first.")
             print("=" * 60)
             return
-        print("选词顺序：今日新学 → 今日复习 → 近期薄弱/巩固")
+        print("Order: new today -> reviewed today -> weak/reinforce")
         print("-" * 60)
         for index, item in enumerate(targets, 1):
             meaning = f"  {item['meaning']}" if item["meaning"] else ""
             print(f"{index:>2}. [{item['tag']}] {item['word']}{meaning}")
         print("=" * 60)
-        input("回车返回...")
+        input("Press Enter to return...")
 
     # ------------------------------------------------------------ 雅思真题素材
 
@@ -741,10 +741,10 @@ class DailyPassage:
         key, _ = self._resolve_api_key()
         if key:
             return key
-        print("\n尚未配置 DeepSeek API Key。")
-        print("Key 只保存在本地 user_config.json，该文件已在 .gitignore 中，")
-        print("不会提交到 GitHub；也可以使用环境变量 DEEPSEEK_API_KEY。")
-        answer = input("是否现在设置？(y/N): ").strip().lower()
+        print("\nDeepSeek API key is not configured.")
+        print("The key is stored only in local user_config.json (in .gitignore),")
+        print("never committed to GitHub; you can also use DEEPSEEK_API_KEY.")
+        answer = input("Set it now? (y/N): ").strip().lower()
         if answer != "y":
             return ""
         self._configure_key()
@@ -754,45 +754,45 @@ class DailyPassage:
     def _configure_key(self):
         current, source = self._resolve_api_key()
         print("\n" + "=" * 60)
-        print("设置 DeepSeek API Key")
+        print("Set DeepSeek API key")
         print("=" * 60)
-        print(f"当前：{self._mask_key(current)}" + (f"（{source}）" if source else ""))
-        print("输入 0 清除已保存的 Key；直接回车取消。")
-        print("安全提示：Key 只写入本地 user_config.json，不会上传到 GitHub。")
+        print(f"Current: {self._mask_key(current)}" + (f" ({source})" if source else ""))
+        print("Enter 0 to clear the saved key; Enter to cancel.")
+        print("Security: the key is written only to local user_config.json, never uploaded.")
         print("=" * 60)
         try:
-            key = getpass.getpass("请输入 DeepSeek API Key: ").strip()
+            key = getpass.getpass("DeepSeek API key: ").strip()
         except (KeyboardInterrupt, EOFError):
-            print("\n已取消")
+            print("\nCancelled")
             return
         if not key:
             return
         if key == "0":
             self._save_config({"deepseek_api_key": ""})
-            print("已清除本地保存的 Key")
+            print("Saved key cleared")
             return
         key = _sanitize_api_key(key)
         if not key.startswith("sk-"):
-            print("Key 格式不正确：应以 sk- 开头，且不要包含引号、空格或颜色控制字符")
-            print("请从 platform.deepseek.com 重新复制完整 Key")
+            print("Invalid key: it should start with sk- and contain no quotes, spaces or color codes")
+            print("Copy the full key again from platform.deepseek.com")
             return
         if len(key) < 20:
-            print("Key 长度异常，未保存")
+            print("Unusual key length; not saved")
             return
         if len(key) != 35:
-            print(f"提示：官方 Key 通常为 35 个字符，当前 {len(key)} 个，正在联网校验...")
+            print(f"Note: official keys are usually 35 chars, got {len(key)}; verifying online...")
         _, base_url = self._api_settings()
         valid, message = self._verify_key(key, base_url)
         if valid is False:
-            print(f"Key 校验失败：{message}")
-            print("未保存，请重新复制 Key 后再试")
+            print(f"Key verification failed: {message}")
+            print("Not saved; copy the key again and retry")
             return
         self._save_config({"deepseek_api_key": key})
-        print(f"已保存：{self._mask_key(key)}")
+        print(f"Saved: {self._mask_key(key)}")
         if valid is None:
             print(message)
         if os.environ.get("DEEPSEEK_API_KEY"):
-            print("注意：环境变量 DEEPSEEK_API_KEY 优先级更高，当前仍会使用环境变量。")
+            print("Note: DEEPSEEK_API_KEY has higher priority and will still be used.")
 
     def _verify_key(self, key, base_url):
         request = urllib.request.Request(
@@ -823,25 +823,25 @@ class DailyPassage:
     def _configure_word_count(self):
         current = self._target_count()
         print("\n" + "=" * 60)
-        print("设置目标词数量")
+        print("Set target word count")
         print("=" * 60)
-        print(f"当前：每篇短文使用 {current} 个目标词")
-        print(f"范围：{MIN_TARGET_WORDS}-{MAX_TARGET_WORDS}；建议 8-15")
-        print("词越多，短文越密；120-150 词正文建议 8-15 个。")
+        print(f"Current: {current} target words per passage")
+        print(f"Range: {MIN_TARGET_WORDS}-{MAX_TARGET_WORDS}; 8-15 recommended")
+        print("More words = denser passage; 8-15 for a 120-150 word text.")
         print("=" * 60)
-        value = input("请输入新的数量（直接回车取消）: ").strip()
+        value = input("New count (Enter to cancel): ").strip()
         if not value:
             return
         try:
             count = int(value)
         except ValueError:
-            print("请输入数字")
+            print("Enter a number")
             return
         if not MIN_TARGET_WORDS <= count <= MAX_TARGET_WORDS:
-            print(f"请输入 {MIN_TARGET_WORDS}-{MAX_TARGET_WORDS} 之间的数字")
+            print(f"Enter a number between {MIN_TARGET_WORDS} and {MAX_TARGET_WORDS}")
             return
         self._save_config({"daily_passage_word_count": count})
-        print(f"已设置为 {count} 个目标词")
+        print(f"Set to {count} target words")
 
     def _learned_words(self):
         try:
@@ -1024,9 +1024,9 @@ class DailyPassage:
                     message = "网络不可用，请检查网络或代理设置"
                 last_error = DailyPassageError(message)
             except (socket.timeout, TimeoutError) as exc:
-                last_error = DailyPassageError("请求超时，请检查网络后重试")
+                last_error = DailyPassageError("Request timed out; check the network and retry")
             if attempt == 0:
-                print(f"  {last_error}，1 秒后重试...")
+                print(f"  {last_error}, retrying in 1s...")
                 time.sleep(1.0)
 
         if last_error is not None:
@@ -1216,7 +1216,7 @@ class DailyPassage:
                     result, missing, count = result2, missing2, count2
                     unknown = unknown2
             except DailyPassageError as exc:
-                print(f"  修正失败，保留初稿：{exc}")
+                print(f"  Revision failed, keeping the draft: {exc}")
 
         if missing:
             print(
@@ -1234,7 +1234,7 @@ class DailyPassage:
 
     def _generate_and_display(self, targets, force=False):
         if not targets:
-            print("\n学习列表为空，请先添加并学习单词。")
+            print("\nStudy list is empty. Add and study words first.")
             return
         cached = self._current_cached()
         if not force and cached is not None:
@@ -1245,7 +1245,7 @@ class DailyPassage:
         if not key:
             return
 
-        print(f"\n正在匹配本地雅思真题素材（目标词 {len(targets)} 个）...")
+        print(f"\nMatching local IELTS passages ({len(targets)} target words)...")
         source = self.find_ielts_source(targets)
         if source:
             print(
@@ -1255,14 +1255,14 @@ class DailyPassage:
                 "将交给 AI 改编。"
             )
         else:
-            print("没有足够的真题匹配，改为 AI 原创雅思风格短文。")
+            print("Not enough IELTS matches; generating an original IELTS-style passage.")
 
         model, _ = self._api_settings()
-        print(f"正在调用 DeepSeek（{model}）生成约 300 词短文...")
+        print(f"Calling DeepSeek ({model}) for a ~300-word passage...")
         try:
             result, model = self._generate_with_ai(targets, source, key)
         except DailyPassageError as exc:
-            print(f"\n生成失败：{exc}")
+            print(f"\nGeneration failed: {exc}")
             return
 
         notes = {
@@ -1287,7 +1287,7 @@ class DailyPassage:
             "created_at": datetime.now().isoformat(timespec="seconds"),
         }
         self._save(row)
-        print(f"已保存今日短文（{_word_count(row['body'])} 词）")
+        print(f"Today's passage saved ({_word_count(row['body'])} words)")
         self._display(row)
 
     def _save(self, row):
@@ -1318,7 +1318,7 @@ class DailyPassage:
                     ),
                 )
         except sqlite3.Error as exc:
-            print(f"\n保存短文失败：{exc}")
+            print(f"\nFailed to save passage: {exc}")
 
     # ------------------------------------------------------------ 显示
 
@@ -1376,17 +1376,17 @@ class DailyPassage:
         try:
             from reading_viewer import ConsoleReader, Dictionary
         except Exception as exc:
-            print(f"分栏阅读不可用，改为普通显示：{exc}")
+            print(f"Split-view reader unavailable, using plain display: {exc}")
             return False
         dictionary = None
         try:
             dictionary = Dictionary(self.vocab_db_path)
-            ConsoleReader(title or "每日短文", body, dictionary).run()
+            ConsoleReader(title or "Daily passage", body, dictionary).run()
         except (RuntimeError, sqlite3.Error) as exc:
-            print(f"分栏阅读不可用，改为普通显示：{exc}")
+            print(f"Split-view reader unavailable, using plain display: {exc}")
             return False
         except Exception as exc:
-            print(f"阅读器启动失败，改为普通显示：{exc}")
+            print(f"Reader failed to start, using plain display: {exc}")
             return False
         finally:
             if dictionary is not None:
@@ -1413,32 +1413,32 @@ class DailyPassage:
         print("\n" + "=" * 60)
         print(f"{C_TITLE}{title}{C_RESET}")
         print("=" * 60)
-        source_label = "雅思真题改编" if source_type == "ielts" else "DeepSeek 原创"
-        print(f"日期：{self._date_display()} | 来源：{source_label}")
+        source_label = "adapted IELTS passage" if source_type == "ielts" else "DeepSeek original"
+        print(f"Date: {self._date_display()} | Source: {source_label}")
         if source_title:
-            print(f"真题素材：《{source_title}》")
+            print(f"IELTS source: \"{source_title}\"")
         if topic:
-            print(f"主题：{topic}")
+            print(f"Topic: {topic}")
         print(
-            f"正文：{_word_count(body)} 词 | "
-            f"目标词覆盖：{len(matched)}/{len(words)}"
+            f"Body: {_word_count(body)} words | "
+            f"Target coverage: {len(matched)}/{len(words)}"
         )
         if unknown:
             print(
-                f"非目标超纲词：{len(unknown)} 个"
-                f"（{', '.join(unknown[:8])}"
-                f"{' ...' if len(unknown) > 8 else ''}）"
+                f"Unknown words: {len(unknown)}"
+                f" ({', '.join(unknown[:8])}"
+                f"{' ...' if len(unknown) > 8 else ''})"
             )
         else:
-            print("非目标超纲词：0 个")
+            print("Unknown words: 0")
         if missing:
-            print(f"{C_ERR}未覆盖：{', '.join(missing)}{C_RESET}")
+            print(f"{C_ERR}Not covered: {', '.join(missing)}{C_RESET}")
         print("-" * 60)
 
         words_set = set(words)
         width = _console_width()
         if use_reader and self._open_reader(title, body):
-            print("已退出分栏阅读器。")
+            print("Reader closed.")
         else:
             for paragraph in str(body).split("\n"):
                 paragraph = paragraph.strip()
@@ -1449,7 +1449,7 @@ class DailyPassage:
                 print()
 
         print("-" * 60)
-        print("本次目标词")
+        print("Target words")
         for item in targets:
             word = item["word"]
             sentence = notes.get(word.lower(), "")
@@ -1460,13 +1460,13 @@ class DailyPassage:
         print("-" * 60)
 
         if translation:
-            print("参考译文")
+            print("Reference translation")
             print("-" * 60)
             print(_wrap_cjk(translation, max_cols=width))
             print("-" * 60)
 
         print("=" * 60)
-        input("回车返回...")
+        input("Press Enter to return...")
 
 
 def main():

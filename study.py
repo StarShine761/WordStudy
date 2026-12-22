@@ -89,6 +89,9 @@ WRONG_ICON = '❌'
 # 选择题题干出现后，等待该秒数再统一显示全部选项，留出回想时间
 OPTIONS_REVEAL_DELAY = 2.0
 
+# 顽固单词：累计错误达标的词，最近该次数作答全部答对即视为已掌握并移出队列
+STUBBORN_RECENT_ATTEMPTS = 5
+
 
 def _char_width(ch: str) -> int:
     if unicodedata.combining(ch):
@@ -270,7 +273,7 @@ class WordStudyApp:
             with open(self.config_path, 'w', encoding='utf-8') as f:
                 json.dump(config, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"保存设置失败: {e}")
+            print(f"Failed to save settings: {e}")
 
     def load_study_count(self):
         """加载自由练习单词数量"""
@@ -339,9 +342,9 @@ class WordStudyApp:
             self.tts_speed = config.get('tts_speed', 1.0)
             percent = round((self.tts_speed - 1.0) * 100)
             self.tts_rate = f"{percent:+d}%"
-            print(f"Edge TTS 初始化成功（语速: {self.tts_speed}x）")
+            print(f"Edge TTS ready (speed: {self.tts_speed}x)")
         except Exception as e:
-            print(f"Edge TTS 初始化失败: {e}")
+            print(f"Edge TTS init failed: {e}")
 
         self._check_output_device()
         self._ensure_audio_keepalive()
@@ -350,14 +353,15 @@ class WordStudyApp:
         """启动时确认存在可用的播放设备，避免无声且无提示"""
         if sys.platform != 'win32':
             self.tts_voice = None
-            print("音频播放仅支持 Windows（当前系统无法发音）")
+            print("Audio playback requires Windows (no sound on this system)")
             return
         try:
             if _winmm.waveOutGetNumDevs() == 0:
                 self._warn_tts(
                     "output",
-                    "未检测到可用的音频输出设备（耳机/音箱未连接或被禁用），"
-                    "发音将没有声音；接上设备后重启本程序"
+                    "No audio output device found (headphones/speakers "
+                    "disconnected or disabled); audio will be silent. "
+                    "Connect a device and restart."
                 )
         except Exception:
             pass
@@ -399,7 +403,7 @@ class WordStudyApp:
                 )
                 self._keepalive_active = True
             except Exception as e:
-                self._warn_tts("keepalive", f"音频链路保活失败: {e}")
+                self._warn_tts("keepalive", f"Audio keepalive failed: {e}")
     
     def init_study_db(self):
         """初始化学习数据库（自动迁移到 FSRS 表结构）"""
@@ -705,20 +709,38 @@ class WordStudyApp:
 
     def get_practice_words(self, max_count: int = None,
                            source: str = 'all') -> List[Dict]:
-        """自由练习：按来源随机抽取，不限制到期状态
-        source: new=今日导入的词, review=已学过的复习词, all=全部
+        """自由练习：按来源抽取，不限制到期状态
+        source: new=今日导入的词, review=已学过的复习词,
+                stubborn=顽固单词, all=全部
         """
         size = self.study_count if max_count is None else max_count
         today = datetime.now().strftime('%Y%m%d')
         if source == 'new':
-            sql = ("SELECT voc_id, vocabulary FROM study_list "
-                   "WHERE add_date = ? ORDER BY RANDOM() LIMIT ?")
+            sql = ("SELECT s.voc_id, s.vocabulary FROM study_list s "
+                   "LEFT JOIN wrong_words w ON w.voc_id = s.voc_id "
+                   "WHERE s.add_date = ? "
+                   "ORDER BY CASE WHEN w.voc_id IS NULL THEN 1 ELSE 0 END, "
+                   "COALESCE(w.last_wrong_ts, 0) DESC, RANDOM() LIMIT ?")
             params = (today, size)
         elif source == 'review':
             sql = ("SELECT voc_id, vocabulary FROM study_list "
                    "WHERE state > 0 AND (add_date IS NULL OR add_date <> ?) "
                    "ORDER BY RANDOM() LIMIT ?")
             params = (today, size)
+        elif source == 'stubborn':
+            sql = ("WITH recent AS ("
+                   "SELECT voc_id, rating, ROW_NUMBER() OVER ("
+                   "PARTITION BY voc_id ORDER BY reviewed_at DESC, id DESC) AS rn "
+                   "FROM review_log) "
+                   "SELECT s.voc_id, s.vocabulary FROM study_list s "
+                   "LEFT JOIN (SELECT voc_id, MAX(wrong_count) AS wrong_count "
+                   "FROM wrong_words GROUP BY voc_id) w ON w.voc_id = s.voc_id "
+                   "WHERE (s.is_leech = 1 OR COALESCE(w.wrong_count, 0) >= ?) "
+                   "AND EXISTS (SELECT 1 FROM recent r WHERE r.voc_id = s.voc_id "
+                   "AND r.rn <= ? AND r.rating = 1) "
+                   "ORDER BY COALESCE(w.wrong_count, 0) DESC, "
+                   "COALESCE(s.lapses, 0) DESC, RANDOM() LIMIT ?")
+            params = (self.leech_threshold, STUBBORN_RECENT_ATTEMPTS, size)
         else:
             sql = ("SELECT voc_id, vocabulary FROM study_list "
                    "ORDER BY RANDOM() LIMIT ?")
@@ -734,6 +756,26 @@ class WordStudyApp:
             word['is_new'] = False
         return words
 
+    def count_stubborn_words(self) -> int:
+        """统计顽固单词：累计答错达标，且最近几次作答仍有答错；
+        最近连续答对的词视为已掌握，不计入"""
+        conn = sqlite3.connect(self.study_db_path)
+        try:
+            return conn.execute(
+                "WITH recent AS ("
+                "SELECT voc_id, rating, ROW_NUMBER() OVER ("
+                "PARTITION BY voc_id ORDER BY reviewed_at DESC, id DESC) AS rn "
+                "FROM review_log) "
+                "SELECT COUNT(*) FROM study_list s WHERE (s.is_leech = 1 OR EXISTS("
+                "SELECT 1 FROM wrong_words w WHERE w.voc_id = s.voc_id "
+                "AND COALESCE(w.wrong_count, 0) >= ?)) "
+                "AND EXISTS (SELECT 1 FROM recent r WHERE r.voc_id = s.voc_id "
+                "AND r.rn <= ? AND r.rating = 1)",
+                (self.leech_threshold, STUBBORN_RECENT_ATTEMPTS),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
     def get_session_stats(self) -> dict:
         now = int(time.time())
         today = datetime.now().strftime('%Y%m%d')
@@ -747,38 +789,38 @@ class WordStudyApp:
         """打印无词提示，返回学习列表总数"""
         total = self.get_session_stats()['total']
         if total == 0:
-            print("学习列表还是空的，暂时没有单词可学")
-            print("先用「9.1 搜索并添加单词」把想学的词加入学习列表")
+            print("Study list is empty. No words to study.")
+            print("Use 9.1 Search and add words to add words first.")
             return 0
-        print(f"今天没有到期单词，也没有可学的新词（待{action}）")
-        print("当天已正式复习过的词不会重复出现；到期复习会按 FSRS 计划出现。")
-        print("现在可以用「10. 自由练习」巩固已学单词，"
-              "或用「9.1 搜索并添加单词」添加新词")
+        print(f"No due words or new words today ({action}).")
+        print("Words reviewed today won't repeat; due reviews follow the FSRS schedule.")
+        print("Use 10. Free practice to review learned words,"
+              " or 9.1 Search and add words to add new words.")
         return total
 
     def _fallback_practice(self, action: str = "学习"):
         """今日无到期/新词时，询问是否改用自由练习；返回 (words, is_practice)"""
         total = self._print_empty_session_hint(action)
         if total == 0:
-            choice = input("\n现在去搜索并添加单词？(y/n): ").strip().lower()
+            choice = input("\nSearch and add words now? (y/n): ").strip().lower()
             if choice != 'y':
                 return [], False
             self.interactive_search()
             words = self.get_today_study_words()
             if words:
-                print("\n已把新词加入本次学习队列")
+                print("\nNew words added to this session.")
                 return words, False
             return [], False
         choice = input(
-            f"\n学习列表里有 {total} 个单词。是否用它们做自由练习？(y/n): "
+            f"\nStudy list has {total} words. Use them for free practice? (y/n): "
         ).strip().lower()
         if choice != 'y':
             return [], False
         words = self.get_practice_words(self.study_count)
         if not words:
-            print("学习列表里没有可用单词")
+            print("No words available in the study list.")
             return [], False
-        print("\n已进入自由练习（本次作答不影响复习计划）")
+        print("\nFree practice started (answers do not affect the review schedule).")
         return words, True
 
     def is_card_due(self, voc_id: str) -> bool:
@@ -920,7 +962,7 @@ class WordStudyApp:
         else:
             self.add_to_wrong_words(voc_id)
         if result and result.get('is_leech') and not was_leech:
-            print("该词已标记为顽固单词，建议用「自由练习」反复巩固")
+            print("Word marked as stubborn; drill it via 10. Free practice -> Stubborn words.")
         return result
 
     def _ask_quiz(self, word: Dict, kind: str = 'interpretation',
@@ -950,11 +992,11 @@ class WordStudyApp:
             if option['is_correct']:
                 correct_label = label
                 correct_text = text
-        print("  4. 以上三个都不对")
+        print("  4. None of the above")
         print()
         if correct_slot == 4:
             detail_label = (
-                '正确释义' if show_meaning else '正确单词'
+                'correct meaning' if show_meaning else 'correct word'
             )
             detail = (
                 word.get('interpretation', '')
@@ -962,7 +1004,7 @@ class WordStudyApp:
             )
             correct_detail = detail
             correct_label = '4'
-            correct_text = f'以上三个都不对（{detail_label}: {detail}）'
+            correct_text = f'none of the above ({detail_label}: {detail})'
         elif correct_label is None:
             # 防御：正确答案必定在选项里，这里只兜底
             fallback = (
@@ -976,8 +1018,8 @@ class WordStudyApp:
             if not show_meaning:
                 print(f"{prefix}{correct_label}. {correct_text}")
             elif correct_slot == 4:
-                print(f"{prefix}{correct_label}. 以上三个都不对")
-                print("   正确释义:")
+                print(f"{prefix}{correct_label}. None of the above")
+                print("   Correct meaning:")
                 print(format_meaning(
                     correct_detail, first_prefix="     ", cont_prefix="     "
                 ))
@@ -989,21 +1031,21 @@ class WordStudyApp:
         hint = False
         # 选项 4 后已留一个空行，这里不再额外加空行，
         # 让「请选择」与上方内容的间距和每个选项之间的间距一致
-        prompt = "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): "
+        prompt = "Select (1-4, 6=too easy, 9=replay, 0=back): "
         while True:
             choice = self._prompt_choice_with_replay(prompt)
 
             if choice == '0':
                 return None
             if choice == '9':
-                print("重新播放...")
+                print("Replaying...")
                 self.speak_sync(word['vocabulary'])
                 hint = True
                 continue
             if choice == '6':
                 if reveal_word:
-                    print(f"\n单词: \033[1;33m{word.get('vocabulary', '')}\033[0m")
-                print("已标记为「太简单」，按答对记录")
+                    print(f"\nWord: \033[1;33m{word.get('vocabulary', '')}\033[0m")
+                print("Marked as too easy (counted as correct)")
                 return {
                     'correct': True,
                     'correct_label': correct_label,
@@ -1014,11 +1056,11 @@ class WordStudyApp:
 
             correct = choice == correct_label
             if reveal_word:
-                print(f"\n单词: \033[1;33m{word.get('vocabulary', '')}\033[0m")
+                print(f"\nWord: \033[1;33m{word.get('vocabulary', '')}\033[0m")
             if correct:
-                print_answer("正确! 答案: ")
+                print_answer("Correct! Answer: ")
             else:
-                print_answer(f"{WRONG_ICON} 错误! 正确答案是: ")
+                print_answer(f"{WRONG_ICON} Wrong! Answer: ")
             return {
                 'correct': correct,
                 'correct_label': correct_label,
@@ -1027,34 +1069,34 @@ class WordStudyApp:
                 'too_easy': False,
             }
     
-    def _prompt_choice(self, prompt: str = "请选择 (1/2/3/4, 6=太简单, 0=返回): ") -> str:
+    def _prompt_choice(self, prompt: str = "Select (1-4, 6=too easy, 0=back): ") -> str:
         """读取并校验选择题输入，接受 1-4、6（太简单）以及 0（返回主菜单）"""
         valid = {'1', '2', '3', '4', '6', '0'}
         while True:
             user_choice = input(prompt).strip()
             if user_choice in valid:
                 return user_choice
-            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 6 表示太简单，或输入 0 返回主菜单")
+            print("Invalid input. Enter 1/2/3/4, 6=too easy, or 0=main menu")
 
-    def _prompt_choice_with_replay(self, prompt: str = "请选择 (1/2/3/4, 6=太简单, 9=重新播放, 0=返回): ") -> str:
+    def _prompt_choice_with_replay(self, prompt: str = "Select (1-4, 6=too easy, 9=replay, 0=back): ") -> str:
         """读取并校验选择题输入，接受 1-4、6（太简单）、9（重新播放）以及 0（返回）"""
         valid = {'1', '2', '3', '4', '6', '9', '0'}
         while True:
             user_choice = input(prompt).strip()
             if user_choice in valid:
                 return user_choice
-            print("输入无效，请输入 1/2/3/4 中的一个数字，或输入 6 表示太简单，或输入 9 重新播放，或输入 0 返回")
+            print("Invalid input. Enter 1/2/3/4, 6=too easy, 9=replay, or 0=back")
     
     def mode_english_to_chinese(self):
         """模式1: 看英文，选择中文（选择题模式）"""
         print("\n" + "="*60)
-        print("\033[1;32m模式1: 看英文，选择中文\033[0m")
+        print("\033[1;32mMode 1: English -> Chinese\033[0m")
         print("="*60)
         
         practice_mode = False
         study_words = self.get_today_study_words()
         if not study_words:
-            study_words, practice_mode = self._fallback_practice("学习")
+            study_words, practice_mode = self._fallback_practice("study")
             if not study_words:
                 return
 
@@ -1071,7 +1113,7 @@ class WordStudyApp:
             started = time.perf_counter()
             result = self._ask_quiz(word, 'interpretation')
             if result is None:
-                print("\n返回主菜单")
+                print("\nBack to main menu")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1084,19 +1126,19 @@ class WordStudyApp:
                 correct_count += 1
         
         print(f"\n" + "="*60)
-        print(f"学习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_chinese_to_english(self):
         """模式4: 看中文，选择英文（选择题模式）"""
         print("\n" + "="*60)
-        print("\033[1;32m模式4: 看中文，选择英文\033[0m")
+        print("\033[1;32mMode 4: Chinese -> English\033[0m")
         print("="*60)
         
         practice_mode = False
         review_words = self.get_today_review_words()
         if not review_words:
-            review_words, practice_mode = self._fallback_practice("复习")
+            review_words, practice_mode = self._fallback_practice("review")
             if not review_words:
                 return
 
@@ -1112,7 +1154,7 @@ class WordStudyApp:
             started = time.perf_counter()
             result = self._ask_quiz(word, 'vocabulary')
             if result is None:
-                print("\n返回主菜单")
+                print("\nBack to main menu")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1127,19 +1169,19 @@ class WordStudyApp:
             self.speak(word['vocabulary'])
         
         print(f"\n" + "="*60)
-        print(f"复习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Review done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_chinese_to_spelling(self):
         """模式3: 看中文，拼写英文"""
         print("\n" + "="*60)
-        print("\033[1;32m模式3: 看中文，拼写英文 (拼写模式)\033[0m")
+        print("\033[1;32mMode 3: Chinese -> Spelling\033[0m")
         print("="*60)
         
         practice_mode = False
         review_words = self.get_today_review_words()
         if not review_words:
-            review_words, practice_mode = self._fallback_practice("复习")
+            review_words, practice_mode = self._fallback_practice("review")
             if not review_words:
                 return
 
@@ -1157,10 +1199,10 @@ class WordStudyApp:
             hint = False
             while True:
                 user_input = input(
-                    "请拼写英文单词 (6=太简单, 9=重新播放, 0=返回): "
+                    "Spell the word (6=too easy, 9=replay, 0=back): "
                 ).strip().lower()
                 if user_input == '9':
-                    print("重新播放...")
+                    print("Replaying...")
                     self.speak_sync(word['vocabulary'])
                     hint = True
                     continue
@@ -1168,21 +1210,21 @@ class WordStudyApp:
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
-                print("\n返回主菜单")
+                print("\nBack to main menu")
                 return
             
             too_easy = user_input == '6'
             if too_easy:
-                print("已标记为「太简单」，按答对记录")
+                print("Marked as too easy (counted as correct)")
                 correct = True
                 correct_count += 1
             else:
                 correct = user_input == word['vocabulary'].lower()
                 if correct:
-                    print("拼写正确!")
+                    print("Correct!")
                     correct_count += 1
                 else:
-                    print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
+                    print(f"{WRONG_ICON} Wrong! Answer: {word['vocabulary']}")
             
             self.record_review(word, correct, duration_ms,
                                hint=hint, practice=practice_mode,
@@ -1191,22 +1233,22 @@ class WordStudyApp:
             self.speak(word['vocabulary'])
         
         print(f"\n" + "="*60)
-        print(f"拼写练习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Spelling done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_listen_to_chinese(self):
         """模式2: 听音选中（听发音，选择中文释义）"""
         print("\n" + "="*60)
-        print("\033[1;32m模式2: 听音选中\033[0m")
+        print("\033[1;32mMode 2: Listening\033[0m")
         print("="*60)
-        print("只播放单词发音，不显示单词，请根据发音选择正确的中文释义")
-        print("输入 9 可重新播放发音，输入 6 表示太简单")
+        print("Audio only. Choose the correct Chinese meaning.")
+        print("9 = replay audio, 6 = too easy")
         print("="*60)
         
         practice_mode = False
         study_words = self.get_today_study_words()
         if not study_words:
-            study_words, practice_mode = self._fallback_practice("学习")
+            study_words, practice_mode = self._fallback_practice("study")
             if not study_words:
                 return
 
@@ -1215,8 +1257,8 @@ class WordStudyApp:
         total_count = len(study_words)
         
         for idx, word in enumerate(study_words, 1):
-            print(f"\n第 {idx}/{total_count} 题")
-            print("正在播放单词发音...")
+            print(f"\nQuestion {idx}/{total_count}")
+            print("Playing audio...")
             
             self.speak_sync(word['vocabulary'])
             
@@ -1225,7 +1267,7 @@ class WordStudyApp:
                 word, 'interpretation', reveal_word=True
             )
             if result is None:
-                print("\n返回主菜单")
+                print("\nBack to main menu")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1238,7 +1280,7 @@ class WordStudyApp:
                 correct_count += 1
         
         print(f"\n" + "="*60)
-        print(f"学习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def add_to_wrong_words(self, voc_id: str):
@@ -1363,26 +1405,26 @@ class WordStudyApp:
         """查看今日易错单词"""
         words = self.get_today_wrong_words()
         if not words:
-            print("\n今天没有易错单词")
+            print("\nNo wrong words today")
             return
         
         print("\n" + "="*60)
-        print("今日易错单词")
+        print("Today's wrong words")
         print("="*60)
         
         while True:
             for i, word in enumerate(words, 1):
                 print(f"\n{i}. {word['vocabulary']}")
                 if word['phonetic_us']:
-                    print(f"   音标: {word['phonetic_us']}")
-                print("   释义: "
+                    print(f"   Phonetic: {word['phonetic_us']}")
+                print("   Meaning: "
                       f"{format_meaning(word['interpretation'], cont_prefix='         ')}")
-                print(f"   错误次数: {word['wrong_count']}"
-                      f"{'   已答对' if word.get('corrected') else ''}")
+                print(f"   Wrong count: {word['wrong_count']}"
+                      f"{'   corrected' if word.get('corrected') else ''}")
             
             print("\n" + "="*60)
-            print("[播放:输入编号] [复习:r] [返回:0]")
-            choice = input("\n请输入操作: ").strip()
+            print("[number=play] [r=review] [0=back]")
+            choice = input("\nAction: ").strip()
             
             if choice == '0':
                 break
@@ -1394,38 +1436,38 @@ class WordStudyApp:
                     idx = int(choice) - 1
                     if 0 <= idx < len(words):
                         word = words[idx]
-                        print(f"\n播放: {word['vocabulary']}")
+                        print(f"\nPlaying: {word['vocabulary']}")
                         self.speak(word['vocabulary'])
                     else:
-                        print("无效编号")
+                        print("Invalid number")
                 except ValueError:
-                    print("请输入有效的编号")
+                    print("Enter a valid number")
     
     def view_all_wrong_words(self):
         """查看所有易错单词"""
         words = self.get_all_wrong_words()
         if not words:
-            print("\n没有易错单词")
+            print("\nNo wrong words")
             return
         
         print("\n" + "="*60)
-        print("所有易错单词")
+        print("All wrong words")
         print("="*60)
         
         while True:
             for i, word in enumerate(words, 1):
                 print(f"\n{i}. {word['vocabulary']}")
                 if word['phonetic_us']:
-                    print(f"   音标: {word['phonetic_us']}")
-                print("   释义: "
+                    print(f"   Phonetic: {word['phonetic_us']}")
+                print("   Meaning: "
                       f"{format_meaning(word['interpretation'], cont_prefix='         ')}")
-                print(f"   错误次数: {word['wrong_count']}"
-                      f"{'   已答对' if word.get('corrected') else ''}")
-                print(f"   最后错误: {word['last_wrong_date']}")
+                print(f"   Wrong count: {word['wrong_count']}"
+                      f"{'   corrected' if word.get('corrected') else ''}")
+                print(f"   Last wrong: {word['last_wrong_date']}")
             
             print("\n" + "="*60)
-            print("[播放:输入编号] [复习:r] [返回:0]")
-            choice = input("\n请输入操作: ").strip()
+            print("[number=play] [r=review] [0=back]")
+            choice = input("\nAction: ").strip()
             
             if choice == '0':
                 break
@@ -1437,42 +1479,42 @@ class WordStudyApp:
                     idx = int(choice) - 1
                     if 0 <= idx < len(words):
                         word = words[idx]
-                        print(f"\n播放: {word['vocabulary']}")
+                        print(f"\nPlaying: {word['vocabulary']}")
                         self.speak(word['vocabulary'])
                     else:
-                        print("无效编号")
+                        print("Invalid number")
                 except ValueError:
-                    print("请输入有效的编号")
+                    print("Enter a valid number")
     
     def review_wrong_words(self, words: List[Dict], source: str = 'today'):
         """复习错题单词；每轮开始前重新按最新优先级取词"""
         if not words:
-            print("没有要复习的错题")
+            print("No wrong words to review")
             return
         
         while True:
             print("\n" + "="*60)
-            print("错题复习模式")
+            print("Review mode")
             print("="*60)
-            print("1. 看英选中")
-            print("2. 听音选中")
-            print("3. 看中拼写英")
-            print("4. 看中选英")
-            print("0. 返回")
+            print("1. English -> Chinese")
+            print("2. Listening")
+            print("3. Chinese -> Spelling")
+            print("4. Chinese -> English")
+            print("0. Back")
             print("="*60)
             
-            choice = input("请选择复习模式 (0-4): ").strip()
+            choice = input("Select review mode (0-4): ").strip()
             
             if choice == '0':
                 break
             if choice not in {'1', '2', '3', '4'}:
-                print("无效选择")
+                print("Invalid choice")
                 continue
             # 每次开始一轮复习都重新取词，刚答对的词会立即排到后面
             words = (self.get_today_wrong_words() if source == 'today'
                      else self.get_all_wrong_words())
             if not words:
-                print("没有要复习的错题")
+                print("No wrong words to review")
                 break
             if choice == '1':
                 self.mode_english_to_chinese_with_words(words)
@@ -1486,7 +1528,7 @@ class WordStudyApp:
     def mode_english_to_chinese_with_words(self, words: List[Dict], practice=None):
         """指定单词列表的看英选中模式；practice=None 时按到期状态自动判断"""
         print("\n" + "="*60)
-        print("\033[1;32m模式1: 看英选中\033[0m")
+        print("\033[1;32mMode 1: English -> Chinese\033[0m")
         print("="*60)
         
         correct_count = 0
@@ -1505,7 +1547,7 @@ class WordStudyApp:
             started = time.perf_counter()
             result = self._ask_quiz(word, 'interpretation')
             if result is None:
-                print("\n返回")
+                print("\nBack")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1518,13 +1560,13 @@ class WordStudyApp:
                 correct_count += 1
         
         print(f"\n" + "="*60)
-        print(f"复习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Review done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_chinese_to_english_with_words(self, words: List[Dict], practice=None):
         """指定单词列表的看中选英模式；practice=None 时按到期状态自动判断"""
         print("\n" + "="*60)
-        print("\033[1;32m模式4: 看中选英\033[0m")
+        print("\033[1;32mMode 4: Chinese -> English\033[0m")
         print("="*60)
         
         correct_count = 0
@@ -1542,7 +1584,7 @@ class WordStudyApp:
             started = time.perf_counter()
             result = self._ask_quiz(word, 'vocabulary')
             if result is None:
-                print("\n返回")
+                print("\nBack")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1557,13 +1599,13 @@ class WordStudyApp:
             self.speak(word['vocabulary'])
         
         print(f"\n" + "="*60)
-        print(f"复习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Review done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_chinese_to_spelling_with_words(self, words: List[Dict], practice=None):
         """指定单词列表的看中拼写模式；practice=None 时按到期状态自动判断"""
         print("\n" + "="*60)
-        print("\033[1;32m模式3: 看中拼写英\033[0m")
+        print("\033[1;32mMode 3: Chinese -> Spelling\033[0m")
         print("="*60)
         
         correct_count = 0
@@ -1583,10 +1625,10 @@ class WordStudyApp:
             hint = False
             while True:
                 user_input = input(
-                    "请拼写英文单词 (6=太简单, 9=重新播放, 0=返回): "
+                    "Spell the word (6=too easy, 9=replay, 0=back): "
                 ).strip().lower()
                 if user_input == '9':
-                    print("重新播放...")
+                    print("Replaying...")
                     self.speak_sync(word['vocabulary'])
                     hint = True
                     continue
@@ -1594,21 +1636,21 @@ class WordStudyApp:
             duration_ms = int((time.perf_counter() - started) * 1000)
             
             if user_input == '0':
-                print("\n返回")
+                print("\nBack")
                 return
             
             too_easy = user_input == '6'
             if too_easy:
-                print("已标记为「太简单」，按答对记录")
+                print("Marked as too easy (counted as correct)")
                 correct = True
                 correct_count += 1
             else:
                 correct = user_input == word['vocabulary'].lower()
                 if correct:
-                    print("拼写正确!")
+                    print("Correct!")
                     correct_count += 1
                 else:
-                    print(f"{WRONG_ICON} 拼写错误! 正确答案是: {word['vocabulary']}")
+                    print(f"{WRONG_ICON} Wrong! Answer: {word['vocabulary']}")
             
             self.record_review(
                 word, correct, duration_ms, hint=hint,
@@ -1618,16 +1660,16 @@ class WordStudyApp:
             self.speak(word['vocabulary'])
         
         print(f"\n" + "="*60)
-        print(f"拼写练习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Spelling done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def mode_listen_to_chinese_with_words(self, words: List[Dict], practice=None):
         """指定单词列表的听音选中模式；practice=None 时按到期状态自动判断"""
         print("\n" + "="*60)
-        print("\033[1;32m模式2: 听音选中\033[0m")
+        print("\033[1;32mMode 2: Listening\033[0m")
         print("="*60)
-        print("只播放单词发音，不显示单词，请根据发音选择正确的中文释义")
-        print("输入 9 可重新播放发音，输入 6 表示太简单")
+        print("Audio only. Choose the correct Chinese meaning.")
+        print("9 = replay audio, 6 = too easy")
         print("="*60)
         
         correct_count = 0
@@ -1638,8 +1680,8 @@ class WordStudyApp:
             word_id = word['vc_id']
             do_schedule = (not practice) if practice is not None else self.is_card_due(word_id)
             
-            print(f"\n第 {idx}/{total_count} 题")
-            print("正在播放单词发音...")
+            print(f"\nQuestion {idx}/{total_count}")
+            print("Playing audio...")
             
             self.speak_sync(word['vocabulary'])
             
@@ -1648,7 +1690,7 @@ class WordStudyApp:
                 word, 'interpretation', reveal_word=True
             )
             if result is None:
-                print("\n返回")
+                print("\nBack")
                 return
             duration_ms = int((time.perf_counter() - started) * 1000)
             
@@ -1661,21 +1703,21 @@ class WordStudyApp:
                 correct_count += 1
         
         print(f"\n" + "="*60)
-        print(f"复习完成! 正确率: {correct_count}/{total_count}")
+        print(f"Review done! Score: {correct_count}/{total_count}")
         print("="*60)
     
     def wrong_words_menu(self):
         """错题本主菜单"""
         while True:
             print("\n" + "="*60)
-            print("错题本")
+            print("Wrong words")
             print("="*60)
-            print("7.1 查看今日易错单词")
-            print("7.2 查看所有易错单词")
-            print("0. 返回")
+            print("7.1 Today's wrong words")
+            print("7.2 All wrong words")
+            print("0. Back")
             print("="*60)
             
-            choice = input("请选择 (0/7.1/7.2): ").strip()
+            choice = input("Select (0/7.1/7.2): ").strip()
             
             if choice == '0':
                 break
@@ -1684,7 +1726,7 @@ class WordStudyApp:
             elif choice in {'7.2', '2'}:
                 self.view_all_wrong_words()
             else:
-                print("无效选择")
+                print("Invalid choice")
     
     def _is_valid_phrase(self, text: str) -> bool:
         """检查例句是否有效（过滤乱码和Base64数据）"""
@@ -1758,9 +1800,9 @@ class WordStudyApp:
     def play_today_words(self):
         """播放今日新增单词及例句"""
         print("\n" + "="*60)
-        print("\033[1;32m播放今日新增单词\033[0m")
+        print("\033[1;32mToday's new words\033[0m")
         print("="*60)
-        print("按 Ctrl+C 退出播放")
+        print("Press Ctrl+C to stop")
         print("="*60)
 
         today = datetime.now().strftime('%Y%m%d')
@@ -1775,8 +1817,8 @@ class WordStudyApp:
             conn.close()
         words = self.enrich_words(rows)
         if not words:
-            print("今天还没有新增单词")
-            print("先用「9.1 搜索并添加单词」把想学的词加入学习列表")
+            print("No new words added today")
+            print("Use 9.1 Search and add words first.")
             return
         
         import time
@@ -1785,44 +1827,44 @@ class WordStudyApp:
             while True:
                 for idx, word in enumerate(words, 1):
                     print(f"\n[{idx}/{len(words)}]")
-                    print(f"单词: {word['vocabulary']}")
+                    print(f"Word: {word['vocabulary']}")
                     if word['phonetic_us']:
-                        print(f"音标: {word['phonetic_us']}")
-                    print("释义: "
+                        print(f"Phonetic: {word['phonetic_us']}")
+                    print("Meaning: "
                           f"{format_meaning(word['interpretation'], cont_prefix='      ')}")
                     
                     for i in range(3):
-                        print(f"  播放 [{i+1}/3]...", end='\r')
+                        print(f"  Playing [{i+1}/3]...", end='\r')
                         self.speak_sync(word['vocabulary'])
                     
-                    print("  播放完成        ")
+                    print("  Done            ")
                     
                     phrases = self.get_word_phrases(word['vc_id'])
                     if phrases:
-                        print("\n例句:")
+                        print("\nExamples:")
                         for j, phrase in enumerate(phrases, 1):
                             print(f"  {j}. {phrase['english']}")
                             print(f"     {phrase['chinese']}")
                             self.speak_sync(phrase['english'])
                 
-                print("\n--- 循环播放，按 Ctrl+C 退出 ---")
+                print("\n--- Looping, press Ctrl+C to stop ---")
                 
         except KeyboardInterrupt:
-            print("\n\n退出播放")
+            print("\n\nPlayback stopped")
     
     def view_today_phrases(self):
         """今日例句功能"""
         while True:
             print("\n" + "="*60)
-            print("今日例句")
+            print("Today's sentences")
             print("="*60)
-            print("1. 导入今日例句")
-            print("2. 循环展示播放例句")
-            print("3. 设置播放速度")
-            print("0. 返回")
+            print("1. Import today's sentences")
+            print("2. Loop sentences")
+            print("3. Playback speed")
+            print("0. Back")
             print("="*60)
             
-            choice = input("请选择 (0-3): ").strip()
+            choice = input("Select (0-3): ").strip()
             
             if choice == '0':
                 break
@@ -1833,19 +1875,19 @@ class WordStudyApp:
             elif choice == '3':
                 self.set_playback_speed()
             else:
-                print("无效选择")
+                print("Invalid choice")
     
     def set_playback_speed(self):
         """设置语音播放速度（持久保存）"""
         print("\n" + "="*60)
-        print("设置播放速度")
+        print("Playback speed")
         print("="*60)
-        print(f"当前速度: {self.tts_speed}x")
-        print("提示: 0.5-2.0 之间的数值，1.0为正常速度")
+        print(f"Current speed: {self.tts_speed}x")
+        print("Tip: 0.5-2.0, 1.0 = normal speed")
         print("="*60)
         
         while True:
-            speed_input = input("请输入播放速度 (输入0返回): ").strip()
+            speed_input = input("Enter speed (0=back): ").strip()
             
             if speed_input == '0':
                 break
@@ -1854,7 +1896,7 @@ class WordStudyApp:
                 speed = float(speed_input)
                 
                 if speed < 0.5 or speed > 2.0:
-                    print("速度范围必须在 0.5-2.0 之间")
+                    print("Speed must be between 0.5 and 2.0")
                     continue
                 
                 # 计算Edge TTS格式的语速
@@ -1875,24 +1917,24 @@ class WordStudyApp:
                 with open(self.config_path, 'w', encoding='utf-8') as f:
                     json.dump(config, f, ensure_ascii=False, indent=2)
                 
-                print(f"播放速度已设置为 {speed}x ({self.tts_rate})")
-                print("设置已保存，下次启动时自动生效")
+                print(f"Speed set to {speed}x ({self.tts_rate})")
+                print("Saved. Takes effect next launch.")
                 break
                 
             except ValueError:
-                print("请输入有效的数字")
+                print("Enter a valid number")
     
     def import_today_phrases(self):
         """导入今日例句（支持手动输入和PDF导入）"""
         print("\n" + "="*60)
-        print("导入例句")
+        print("Import sentences")
         print("="*60)
-        print("1. 手动输入例句")
-        print("2. 从PDF文件导入")
-        print("0. 返回")
+        print("1. Type sentences")
+        print("2. Import from PDF")
+        print("0. Back")
         print("="*60)
         
-        choice = input("请选择导入方式: ").strip()
+        choice = input("Select import method: ").strip()
         
         if choice == '0':
             return
@@ -1901,14 +1943,14 @@ class WordStudyApp:
         elif choice == '2':
             self._import_phrases_from_pdf()
         else:
-            print("无效选择")
+            print("Invalid choice")
     
     def _import_phrases_manual(self):
         """手动输入例句"""
         print("\n" + "="*60)
-        print("手动输入例句")
+        print("Type sentences")
         print("="*60)
-        print("输入0返回上一级")
+        print("0 = back")
         print("="*60)
         
         today = datetime.now().strftime('%Y%m%d')
@@ -1917,20 +1959,20 @@ class WordStudyApp:
         
         try:
             while True:
-                english = input("\n输入英语例句: ").strip()
+                english = input("\nEnglish sentence: ").strip()
                 if english == '0':
                     break
                 
                 if not english:
-                    print("请输入英语例句")
+                    print("Please enter an English sentence")
                     continue
                 
-                chinese = input("输入中文释义: ").strip()
+                chinese = input("Chinese meaning: ").strip()
                 if chinese == '0':
                     break
                 
                 if not chinese:
-                    print("请输入中文释义")
+                    print("Please enter a Chinese meaning")
                     continue
                 
                 cursor.execute('''
@@ -1939,68 +1981,68 @@ class WordStudyApp:
                 ''', (english, chinese, today))
                 
                 conn.commit()
-                print("已添加例句")
+                print("Sentence added")
                 
-                continue_input = input("继续添加? (y/n): ").strip().lower()
+                continue_input = input("Add another? (y/n): ").strip().lower()
                 if continue_input != 'y':
                     break
             
         except Exception as e:
-            print(f"\n导入失败: {str(e)}")
+            print(f"\nImport failed: {str(e)}")
         finally:
             conn.close()
     
     def _import_phrases_from_pdf(self):
         """从PDF文件导入例句"""
         print("\n" + "="*60)
-        print("从PDF导入例句")
+        print("Import sentences from PDF")
         print("="*60)
         
         # 获取PDF文件路径
         status, pdf_path = self._choose_file_dialog(
-            "选择要导入的例句 PDF",
-            [("PDF 文件", "*.pdf"), ("所有文件", "*.*")],
+            "Select sentence PDF",
+            [("PDF files", "*.pdf"), ("All files", "*.*")],
         )
 
         if status == 'ok':
-            print(f"已选择: {pdf_path}")
+            print(f"Selected: {pdf_path}")
         elif status == 'cancel':
-            print("未选择文件，已取消导入")
+            print("No file selected. Import cancelled.")
             return
         else:
-            print("无法打开文件选择框，请手动输入路径")
-            pdf_path = input("请输入PDF文件路径（或直接拖拽文件到此处）: ").strip().strip('"')
+            print("Cannot open file dialog. Enter the path manually.")
+            pdf_path = input("PDF path (or drag the file here): ").strip().strip('"')
 
             if pdf_path == '0':
                 return
 
             if not pdf_path:
-                print("请输入文件路径")
+                print("Please enter a file path")
                 return
         
         # 检查文件是否存在
         import os
         if not os.path.exists(pdf_path):
-            print(f"文件不存在: {pdf_path}")
+            print(f"File not found: {pdf_path}")
             return
         
         if not pdf_path.lower().endswith('.pdf'):
-            print("请选择PDF文件")
+            print("Please select a PDF file")
             return
         
-        print("\n正在读取PDF文件...")
+        print("\nReading PDF...")
         
         full_text = ""
         
         try:
             full_text = self._read_pdf_text(pdf_path)
-            print("使用pypdf成功读取PDF")
+            print("PDF read with pypdf")
         except Exception as e:
-            print(f"PDF文本提取失败: {str(e)}")
+            print(f"PDF text extraction failed: {str(e)}")
         
         # 方案3：如果以上都失败，尝试OCR（处理扫描版PDF）
         if not full_text.strip():
-            print("文本提取失败，尝试OCR识别...")
+            print("Extraction failed, trying OCR...")
             try:
                 from PIL import Image
                 import pytesseract
@@ -2016,35 +2058,35 @@ class WordStudyApp:
                         all_text.append(text)
                 
                 full_text = '\n'.join(all_text)
-                print(f"使用OCR成功识别 {len(images)} 页")
+                print(f"OCR succeeded on {len(images)} pages")
                 
             except Exception as e3:
-                print(f"OCR识别失败（需要安装Tesseract和poppler）: {str(e3)}")
+                print(f"OCR failed (Tesseract and poppler required): {str(e3)}")
                 return
         
         if not full_text.strip():
-            print("PDF文件为空或无法提取文本")
+            print("PDF is empty or has no extractable text")
             return
         
         # 解析英语和中文配对
         phrases = self._parse_phrases_from_text(full_text)
         
         if not phrases:
-            print("未找到有效的例句对")
+            print("No valid sentence pairs found")
             return
         
-        print(f"\n找到 {len(phrases)} 条例句")
+        print(f"\nFound {len(phrases)} sentences")
         print("\n" + "="*60)
-        print("前5条例句预览:")
+        print("Preview (first 5):")
         print("="*60)
         for i, (eng, chi) in enumerate(phrases[:5], 1):
-            print(f"\n{i}. 英文: {eng[:50]}{'...' if len(eng) > 50 else ''}")
-            print(f"   中文: {chi[:50]}{'...' if len(chi) > 50 else ''}")
+            print(f"\n{i}. English: {eng[:50]}{'...' if len(eng) > 50 else ''}")
+            print(f"   Chinese: {chi[:50]}{'...' if len(chi) > 50 else ''}")
         
-        confirm = input("\n是否导入这些例句? (y/n): ").strip().lower()
+        confirm = input("\nImport these sentences? (y/n): ").strip().lower()
         
         if confirm != 'y':
-            print("已取消导入")
+            print("Import cancelled")
             return
         
         # 保存到数据库（先删除今日已有的例句，只保留本次导入的）
@@ -2070,7 +2112,7 @@ class WordStudyApp:
         conn.commit()
         conn.close()
         
-        print(f"\n成功导入 {import_count} 条例句（已覆盖今日之前的例句）")
+        print(f"\nImported {import_count} sentences (replaced today's earlier ones)")
     
     def _parse_phrases_from_text(self, text: str) -> List[tuple]:
         """解析文本中的英语和中文例句对（支持对话格式，处理跨行句子）"""
@@ -2302,24 +2344,24 @@ class WordStudyApp:
         conn.close()
         
         if not rows:
-            print("\n今天还没有添加任何例句")
+            print("\nNo sentences added today")
             return
         
         print("\n" + "="*60)
-        print(f"循环播放今日例句（共 {len(rows)} 条，按 Ctrl+C 退出）")
+        print(f"Looping today's sentences ({len(rows)} total, Ctrl+C to stop)")
         print("="*60)
         
         try:
             while True:
                 for i, (english, chinese) in enumerate(rows, 1):
                     print(f"\n[{i}/{len(rows)}]")
-                    print(f"例句: {english}")
-                    print(f"释义: {chinese}")
+                    print(f"Sentence: {english}")
+                    print(f"Meaning: {chinese}")
                     
                     self.speak_sync(english)
                 
         except KeyboardInterrupt:
-            print("\n\n退出播放")
+            print("\n\nPlayback stopped")
     
     def view_today_added_words(self):
         """查看今天添加的单词（支持删除）"""
@@ -2338,27 +2380,27 @@ class WordStudyApp:
             conn.close()
             
             if not words_data:
-                print("\n今天还没有添加任何单词")
+                print("\nNo words added today")
                 return
             
             words = self.enrich_words(words_data)
             
             print("\n" + "="*60)
-            print("今日添加的单词")
+            print("Words added today")
             print("="*60)
-            print(f"今日共添加了 {len(words)} 个单词:\n")
+            print(f"Words added today: {len(words)}\n")
             
             for i, word in enumerate(words, 1):
                 print(f"{i}. {word['vocabulary']}")
                 if word['phonetic_us']:
-                    print(f"   美标: {word['phonetic_us']}")
-                print("   释义: "
+                    print(f"   US: {word['phonetic_us']}")
+                print("   Meaning: "
                       f"{format_meaning(word['interpretation'], cont_prefix='         ')}")
                 print()
             
             print("="*60)
-            print("[删除:输入编号] [导出:e] [返回:0]")
-            choice = input("\n请输入操作: ").strip()
+            print("[number=delete] [e=export] [0=back]")
+            choice = input("\nAction: ").strip()
             
             if choice == '0':
                 break
@@ -2371,28 +2413,28 @@ class WordStudyApp:
                 index = int(choice) - 1
                 if 0 <= index < len(words):
                     word_to_remove = words[index]
-                    confirm = input(f"确定要删除 '{word_to_remove['vocabulary']}' 吗? (y/n): ").strip().lower()
+                    confirm = input(f"Delete '{word_to_remove['vocabulary']}'? (y/n): ").strip().lower()
                     if confirm == 'y':
                         self.remove_from_study_list(word_to_remove['vc_id'])
-                        print(f"已删除 '{word_to_remove['vocabulary']}'")
+                        print(f"Deleted '{word_to_remove['vocabulary']}'")
                 else:
-                    print("无效编号")
+                    print("Invalid number")
             except ValueError:
-                print("请输入有效的编号")
+                print("Enter a valid number")
     
     def export_today_words(self, words: List[Dict]):
         """导出今日添加的单词到txt文件"""
         today = datetime.now().strftime('%Y%m%d')
         filename = f"{today}.txt"
         
-        content = f"今日添加的单词 ({len(words)}个)\n"
+        content = f"Words added today ({len(words)})\n"
         content += "="*50 + "\n\n"
         
         for i, word in enumerate(words, 1):
             content += f"{i}. {word['vocabulary']}\n"
             if word['phonetic_us']:
-                content += f"   美标: {word['phonetic_us']}\n"
-            content += ("   释义: "
+                content += f"   US: {word['phonetic_us']}\n"
+            content += ("   Meaning: "
                         + format_meaning(word['interpretation'], cont_prefix="         ")
                         + "\n")
             content += "\n"
@@ -2400,9 +2442,9 @@ class WordStudyApp:
         try:
             with open(filename, 'w', encoding='utf-8') as f:
                 f.write(content)
-            print(f"\n成功导出到文件: {filename}")
+            print(f"\nExported to: {filename}")
         except Exception as e:
-            print(f"\n导出失败: {str(e)}")
+            print(f"\nExport failed: {str(e)}")
     
     def remove_from_study_list(self, voc_id: str) -> bool:
         """从学习列表中删除单词（同时清掉它的复习日志）"""
@@ -2421,14 +2463,14 @@ class WordStudyApp:
         """搜索并添加单词子菜单"""
         while True:
             print("\n" + "="*60)
-            print("搜索并添加单词")
+            print("Search and add words")
             print("="*60)
-            print("1. 直接搜索单词")
-            print("2. 从PDF导入单词")
-            print("0. 返回")
+            print("1. Search a word")
+            print("2. Import words from PDF")
+            print("0. Back")
             print("="*60)
 
-            choice = input("请选择 (1/2/0): ").strip()
+            choice = input("Select (0/1/2): ").strip()
 
             if choice == '0':
                 break
@@ -2437,7 +2479,7 @@ class WordStudyApp:
             elif choice == '2':
                 self.import_words_from_pdf()
             else:
-                print("无效选择")
+                print("Invalid choice")
 
     def _read_pdf_text(self, pdf_path: str) -> str:
         """提取PDF文本（优先pypdf，兼容旧版PyPDF2）"""
@@ -2798,53 +2840,53 @@ class WordStudyApp:
     def import_words_from_pdf(self):
         """从PDF词表导入单词到学习列表"""
         print("\n" + "="*60)
-        print("从PDF导入单词")
+        print("Import words from PDF")
         print("="*60)
 
         status, pdf_path = self._choose_file_dialog(
-            "选择要导入的单词表 PDF",
-            [("PDF 文件", "*.pdf"), ("所有文件", "*.*")],
+            "Select a word list PDF",
+            [("PDF files", "*.pdf"), ("All files", "*.*")],
         )
 
         if status == 'ok':
-            print(f"已选择: {pdf_path}")
+            print(f"Selected: {pdf_path}")
         elif status == 'cancel':
-            print("未选择文件，已取消导入")
+            print("No file selected. Import cancelled.")
             return
         else:
-            print("无法打开文件选择框，请手动输入路径")
+            print("Cannot open file dialog. Enter the path manually.")
             default_path = "dc.pdf"
-            hint = f"回车使用 {default_path}" if os.path.exists(default_path) else "输入0返回"
-            pdf_path = input(f"PDF文件路径 ({hint}): ").strip().strip('"')
+            hint = f"Enter = use {default_path}" if os.path.exists(default_path) else "0 = back"
+            pdf_path = input(f"PDF path ({hint}): ").strip().strip('"')
 
             if pdf_path == '0':
                 return
             if not pdf_path:
                 if not os.path.exists(default_path):
-                    print("请输入文件路径")
+                    print("Please enter a file path")
                     return
                 pdf_path = default_path
 
         if not os.path.exists(pdf_path):
-            print(f"文件不存在: {pdf_path}")
+            print(f"File not found: {pdf_path}")
             return
         if not pdf_path.lower().endswith('.pdf'):
-            print("请选择PDF文件")
+            print("Please select a PDF file")
             return
 
-        print("\n正在读取PDF文件...")
+        print("\nReading PDF...")
         try:
             text = self._read_pdf_text(pdf_path)
         except Exception as e:
-            print(f"无法读取PDF文件: {e}")
+            print(f"Cannot read PDF: {e}")
             return
 
         entries = self._extract_entries_from_pdf_text(text)
         if not entries:
-            print("未从PDF中识别到英文单词")
+            print("No English words found in the PDF")
             return
 
-        print(f"识别到 {len(entries)} 个单词，正在词库中匹配...")
+        print(f"Found {len(entries)} words, matching vocabulary...")
         matched, missing = self._lookup_words_exact([e['word'] for e in entries])
 
         entry_by_key = {e['word'].lower(): e for e in entries}
@@ -2864,7 +2906,7 @@ class WordStudyApp:
             try:
                 new_words = self._insert_missing_words(missing_entries)
             except Exception as e:
-                print(f"新增词库失败: {e}")
+                print(f"Failed to add to vocabulary: {e}")
 
         added_keys = {w['vocabulary'].lower() for w in new_words}
         still_missing = [w for w in missing if w.lower() not in added_keys]
@@ -2885,8 +2927,8 @@ class WordStudyApp:
                 words.append(word)
 
         print("\n" + "="*60)
-        print(f"词库已有 {len(matched)} 个 | 新增入库 {len(new_words)} 个 | "
-              f"可加入学习列表 {len(words)} 个")
+        print(f"In vocabulary: {len(matched)} | Added: {len(new_words)} | "
+              f"Addable to study list: {len(words)}")
         print("="*60)
         for i, word in enumerate(words, 1):
             display_word = word.get('imported_word') or word['vocabulary']
@@ -2906,27 +2948,27 @@ class WordStudyApp:
         ]
 
         if still_missing:
-            print(f"\n有 {len(still_missing)} 个单词新增失败，未能加入学习列表:")
+            print(f"\n{len(still_missing)} words failed to add and are not in the study list:")
             print("   " + ", ".join(still_missing))
         if blank_meaning:
-            print(f"\n{len(blank_meaning)} 个新增单词没有中文释义，学习时会显示为空:")
+            print(f"\n{len(blank_meaning)} new words have no Chinese meaning (will show empty):")
             print("   " + ", ".join(blank_meaning))
 
         if not words:
-            print("\n没有可添加的单词")
+            print("\nNo words to add")
             return
 
-        prompt = f"\n将 {len(words)} 个单词加入学习列表"
+        prompt = f"\nAdd {len(words)} words to the study list"
         if new_words:
-            prompt += f"，并在本地词库新增 {len(new_words)} 个单词"
+            prompt += f", create {len(new_words)} new vocabulary entries"
         if overwrite_count:
-            prompt += f"，并用导入的英文和释义覆盖本地词库 {overwrite_count} 条"
+            prompt += f", overwrite {overwrite_count} existing vocabulary entries"
         confirm = input(prompt + "? (y/n): ").strip().lower()
         if confirm != 'y':
             if new_words:
-                print(f"已新增到本地词库的 {len(new_words)} 个单词会保留，"
-                      "之后可在 9.1 中搜索添加")
-            print("已取消导入")
+                print(f"The {len(new_words)} words already added to vocabulary are kept; "
+                      "you can find them later via 9.1")
+            print("Import cancelled")
             return
 
         updated = self._overwrite_local_entries(words)
@@ -2938,102 +2980,103 @@ class WordStudyApp:
         added = self.add_to_study_list(words)
         skipped = len(words) - added
         if new_words:
-            print(f"已在本地词库新增 {len(new_words)} 个单词")
+            print(f"Added {len(new_words)} new vocabulary entries")
         if updated:
-            print(f"已用导入内容覆盖本地词库 {updated} 条")
-        print(f"\n成功添加 {added} 个单词到学习列表")
+            print(f"Overwrote {updated} vocabulary entries with imported content")
+        print(f"\nAdded {added} words to the study list")
         if skipped:
-            print(f"{skipped} 个单词已在学习列表中，未重复添加")
+            print(f"{skipped} words were already in the study list, skipped")
         if added:
-            print("回到主菜单选择 1-4 开始学习")
+            print("Back to the main menu: choose 1-4 to start studying")
 
     def interactive_search(self):
         """交互式搜索并添加单词"""
         print("\n" + "="*60)
-        print("搜索并添加单词")
+        print("Search and add words")
         print("="*60)
         
-        keyword = input("输入要搜索的英文单词 (精准搜索，输入0返回): ").strip()
+        keyword = input("Search word (exact match, 0=back): ").strip()
         if not keyword or keyword == '0':
             return
         
         words = self.search_words(keyword, limit=20)
         if not words:
-            print(f"词库中未找到 '{keyword}'")
+            print(f"'{keyword}' not found in vocabulary")
             if not re.fullmatch(r"[A-Za-z][A-Za-z'’\-]{0,49}", keyword):
                 return
-            confirm = input("是否直接新增该单词到本地词库? (y/n): ").strip().lower()
+            confirm = input("Add it to the vocabulary? (y/n): ").strip().lower()
             if confirm != 'y':
                 return
-            meaning = input("请输入中文释义 (可留空): ").strip()
+            meaning = input("Chinese meaning (optional): ").strip()
             try:
                 new_words = self._insert_missing_words(
                     [{'word': keyword, 'meaning': meaning}]
                 )
             except Exception as e:
-                print(f"新增单词失败: {e}")
+                print(f"Failed to add word: {e}")
                 return
             if not new_words:
-                print("该单词已在词库中")
+                print("Word already in vocabulary")
                 return
             added = self.add_to_study_list(new_words)
-            print(f"已在本地词库新增单词，并添加 {added} 个到学习列表")
+            print(f"Added to vocabulary; {added} added to the study list")
             return
         
-        print(f"\n找到 {len(words)} 个单词:")
+        print(f"\nFound {len(words)} words:")
         for i, word in enumerate(words, 1):
             print(f"{i}. {word['vocabulary']}")
             print(format_meaning(
                 word['interpretation'], first_prefix="   ", cont_prefix="   "
             ))
         
-        selected = input("\n请选择要添加的单词 (输入编号，用逗号分隔，如: 1,2,3): ").strip()
+        selected = input("\nSelect words to add (comma separated, e.g. 1,2,3): ").strip()
         
         try:
             indices = [int(x.strip()) - 1 for x in selected.split(',')]
             selected_words = [words[i] for i in indices if 0 <= i < len(words)]
             
             added = self.add_to_study_list(selected_words)
-            print(f"\n成功添加 {added} 个单词到学习列表")
+            print(f"\nAdded {added} words to the study list")
         except (ValueError, IndexError):
-            print("输入无效")
+            print("Invalid input")
     
     def main_menu(self):
         """主菜单"""
         while True:
             stats = self.get_session_stats()
             print("\n" + "="*60)
-            print("英语单词学习工具")
+            print("English Word Study Tool")
             print("="*60)
-            print(f"学习列表 {stats['total']} 词 | 今日到期 {stats['due']} | "
-                  f"待学新词 {stats['new_available']}")
+            print(f"Study list {stats['total']} | Due today {stats['due']} | "
+                  f"New to learn {stats['new_available']}")
             if stats['new_today']:
-                print(f"今日导入必学 {stats['new_today']} 词 | "
-                      f"未学 {stats['new_today_pending']}")
+                print(f"Imported today {stats['new_today']} | "
+                      f"Not learned {stats['new_today_pending']}")
             session_total = stats['session_new'] + stats['session_review']
             if session_total:
-                print(f"本次学习：新词 {stats['session_new']} + 复习 {stats['session_due']}"
-                      f" = {session_total} 词（每轮上限 60，只含今日新词和到期词）")
+                print(f"This session: new {stats['session_new']} + review {stats['session_due']}"
+                      f" = {session_total} words (max 60 per round; today's new + due only)")
                 if stats['due_remaining']:
-                    print(f"本轮后还有 {stats['due_remaining']} 个到期词，再次进入学习会继续复习")
+                    print(f"{stats['due_remaining']} due words left this round; "
+                          "re-enter study to continue")
             print("="*60)
-            print("1. 看英选中 (带发音)")
-            print("2. 听音选中 (听发音选中文)")
-            print("3. 看中拼写英")
-            print("4. 看中选英")
-            print("5. 句子训练 (填空 / 听力 / 中译英)")
-            print("6. 语音播放")
-            print("7. 错题本")
-            print("8. 雅思阅读训练")
-            print("9. 其他设置")
-            print("10. 自由练习 (不影响复习计划)")
-            print("11. 新概念英语练习")
+            print("1. English -> Chinese (with audio)")
+            print("2. Listening -> Chinese")
+            print("3. Chinese -> Spelling")
+            print("4. Chinese -> English")
+            print("5. Sentence training (fill / listen / translate)")
+            print("6. Audio playback")
+            print("7. Wrong words")
+            print("8. IELTS reading")
+            print("9. Settings")
+            print("10. Free practice (no schedule effect)")
+            print("11. New Concept English practice")
             print("="*60)
             
-            choice = input("请选择 (1-11): ").strip()
+            choice = input("Select (1-11): ").strip()
             
             if choice == '0':
-                print("\n再见!")
+                print("\nBye!")
                 break
             elif choice == '1':
                 self.mode_english_to_chinese()
@@ -3060,47 +3103,57 @@ class WordStudyApp:
                 from trainers.nce_practice import NcePractice
                 NcePractice(self, self.study_db_path, self.config_path).run()
             else:
-                print("无效选择")
+                print("Invalid choice")
 
     def free_practice_menu(self):
         """自由练习：不写复习计划，只记录练习日志"""
+        stubborn_count = self.count_stubborn_words()
         print("\n" + "="*60)
-        print("自由练习")
+        print("Free practice")
         print("="*60)
-        print("选择练习单词来源:")
-        print("1. 新导入的单词 (今日导入)")
-        print("2. 正常复习的单词 (已学过的词)")
-        print("0. 返回")
+        print("Select word source:")
+        print("1. New words (imported today)")
+        print("2. Review words (already learned)")
+        print(f"3. Stubborn words (recent mistakes, {stubborn_count})")
+        print("0. Back")
         print("="*60)
 
-        source = input("请选择 (0-2): ").strip()
+        source = input("Select (0-3): ").strip()
         if source == '0':
             return
         if source == '1':
-            source_key, source_label = 'new', '今日导入的新词'
+            source_key, source_label = 'new', 'today\'s new words'
         elif source == '2':
-            source_key, source_label = 'review', '已学过的复习词'
+            source_key, source_label = 'review', 'learned words'
+        elif source == '3':
+            source_key, source_label = 'stubborn', 'stubborn words'
         else:
-            print("无效选择")
+            print("Invalid choice")
             return
 
         words = self.get_practice_words(self.study_count, source=source_key)
         if not words:
             if source_key == 'new':
-                print("今天还没有导入新词，先用「9.1 搜索并添加单词」导入，或改练正常复习词")
+                print("No new words today. Use 9.1 Search and add words, or practice review words.")
+            elif source_key == 'stubborn':
+                print("No stubborn words. Only often-wrong words with recent mistakes are listed; "
+                      "words answered correctly repeatedly are removed.")
             else:
-                print("还没有已学过的复习词，先用模式 1-4 学几个新词")
+                print("No learned words yet. Study some new words with modes 1-4.")
             return
 
-        print(f"本次从{source_label}中随机抽取 {len(words)} 个单词，练习结果不影响复习计划")
-        print("1. 看英选中")
-        print("2. 听音选中")
-        print("3. 看中拼写英")
-        print("4. 看中选英")
-        print("0. 返回")
+        if source_key == 'stubborn':
+            print(f"Reviewing {len(words)} stubborn words; results do not affect the schedule")
+        else:
+            print(f"Picked {len(words)} words from {source_label}; results do not affect the schedule")
+        print("1. English -> Chinese")
+        print("2. Listening")
+        print("3. Chinese -> Spelling")
+        print("4. Chinese -> English")
+        print("0. Back")
         print("="*60)
         
-        choice = input("请选择练习模式 (0-4): ").strip()
+        choice = input("Select practice mode (0-4): ").strip()
         if choice == '0':
             return
         elif choice == '1':
@@ -3112,14 +3165,14 @@ class WordStudyApp:
         elif choice == '4':
             self.mode_chinese_to_english_with_words(words, practice=True)
         else:
-            print("无效选择")
+            print("Invalid choice")
     
     def reading_practice(self):
         """雅思阅读训练"""
         try:
             from reading_practice import ReadingPractice
         except ImportError:
-            print("未找到 reading_practice.py")
+            print("reading_practice.py not found")
             return
         centered = sys.stdout if isinstance(sys.stdout, CenteredStdout) else None
         if centered is not None:
@@ -3138,15 +3191,15 @@ class WordStudyApp:
         """语音播放子菜单"""
         while True:
             print("\n" + "="*60)
-            print("语音播放")
+            print("Audio playback")
             print("="*60)
-            print("6.1 今日例句")
-            print("6.2 播放今日新增单词")
-            print("6.3 听英语故事")
-            print("0. 返回")
+            print("6.1 Today's sentences")
+            print("6.2 Today's new words")
+            print("6.3 English stories")
+            print("0. Back")
             print("="*60)
 
-            choice = input("请选择 (0/6.1/6.2/6.3): ").strip()
+            choice = input("Select (0/6.1/6.2/6.3): ").strip()
 
             if choice == '0':
                 break
@@ -3157,7 +3210,7 @@ class WordStudyApp:
             elif choice in {'6.3', '3'}:
                 self.play_english_story()
             else:
-                print("无效选择")
+                print("Invalid choice")
     
     def play_english_story(self):
         """播放英语故事"""
@@ -3206,14 +3259,14 @@ class WordStudyApp:
         
         while True:
             print("\n" + "="*60)
-            print("英语故事听读")
+            print("English stories")
             print("="*60)
             for i, story in enumerate(stories, 1):
                 print(f"{i}. {story['title']}")
-            print("0. 返回")
+            print("0. Back")
             print("="*60)
             
-            choice = input("请选择要听的故事 (0-8): ").strip()
+            choice = input("Select a story (0-8): ").strip()
             
             if choice == '0':
                 break
@@ -3224,10 +3277,10 @@ class WordStudyApp:
                     story = stories[index]
                     print(f"\n{story['title']}")
                     print("-" * 60)
-                    print(f"英文: {story['text']}")
-                    print("\n中文:")
+                    print(f"English: {story['text']}")
+                    print("\nChinese:")
                     print(story['chinese'])
-                    print("\n开始播放...")
+                    print("\nPlaying...")
                     
                     # 分段播放英语故事
                     sentences = story['text'].split('. ')
@@ -3237,26 +3290,26 @@ class WordStudyApp:
                             print(f"  {sentence}")
                             self.speak_sync(sentence)
                     
-                    print("\n故事播放完成!")
+                    print("\nStory finished!")
                 else:
-                    print("无效选择")
+                    print("Invalid choice")
             except ValueError:
-                print("请输入有效的数字")
+                print("Enter a valid number")
     
     def other_settings_menu(self):
         """其他设置子菜单"""
         while True:
             print("\n" + "="*60)
-            print("其他设置")
+            print("Settings")
             print("="*60)
-            print("9.1 搜索并添加单词")
-            print("9.2 查看今日添加的单词")
-            print("9.3 设置自由练习数量")
-            print(f"9.4 设置目标记忆保持率 (当前 {self.desired_retention:.2f})")
-            print("0. 返回")
+            print("9.1 Search and add words")
+            print("9.2 Today's added words")
+            print("9.3 Free practice count")
+            print(f"9.4 Target retention (now {self.desired_retention:.2f})")
+            print("0. Back")
             print("="*60)
             
-            choice = input("请选择 (0/9.1/9.2/9.3/9.4): ").strip()
+            choice = input("Select (0/9.1/9.2/9.3/9.4): ").strip()
             
             if choice == '0':
                 break
@@ -3269,44 +3322,45 @@ class WordStudyApp:
             elif choice in {'9.4', '4'}:
                 self.set_desired_retention()
             else:
-                print("无效选择")
+                print("Invalid choice")
     
     def set_study_count(self):
         """设置自由练习单词数量（模式10及无词时的兜底练习）"""
         print("\n" + "="*60)
-        print("设置自由练习数量")
+        print("Free practice count")
         print("="*60)
-        print(f"当前设置: 自由练习每次 {self.study_count} 个单词")
-        print("说明: 模式1-4只安排今日未学新词和当天到期词，每轮最多60词；当天已正式复习过的词不会重复计入 FSRS，不受此设置影响")
-        print("\n请输入新的数量 (1-50，输入0返回):")
+        print(f"Current: {self.study_count} words per free practice")
+        print("Note: modes 1-4 only use today's new and due words (max 60 per round); "
+              "this setting does not affect them")
+        print("\nNew count (1-50, 0=back):")
         
         try:
             new_count_input = input(">>> ").strip()
             if new_count_input == '0':
-                print("\n返回主菜单")
+                print("\nBack to main menu")
                 return
             new_count = int(new_count_input)
             if 1 <= new_count <= 50:
                 self.study_count = new_count
                 self.save_study_count()
-                print(f"已设置自由练习每次 {self.study_count} 个单词")
+                print(f"Free practice set to {self.study_count} words")
             else:
-                print("请输入1-50之间的数字")
+                print("Enter a number between 1 and 50")
         except ValueError:
-            print("请输入有效的数字")
+            print("Enter a valid number")
 
     def set_desired_retention(self):
         """设置 FSRS 目标记忆保持率"""
         print("\n" + "="*60)
-        print("设置目标记忆保持率")
+        print("Target retention")
         print("="*60)
-        print(f"当前设置: {self.desired_retention:.2f}")
-        print("提示: 0.90 表示希望记住 90% 的单词；越高复习越频繁")
-        print("      常用范围 0.85-0.95，输入百分比 (如 90)")
+        print(f"Current: {self.desired_retention:.2f}")
+        print("Tip: 0.90 means 90% recall; higher = more frequent reviews")
+        print("      Common range 0.85-0.95; enter a percent (e.g. 90)")
         print("="*60)
         
         try:
-            value = input("请输入保持率 (70-97，输入q返回): ").strip()
+            value = input("Retention (70-97, q=back): ").strip()
             if value.lower() == 'q':
                 return
             percent = int(value)
@@ -3314,12 +3368,12 @@ class WordStudyApp:
                 self.desired_retention = percent / 100
                 self._save_config({'desired_retention': self.desired_retention})
                 self._build_engine()
-                print(f"目标记忆保持率已设置为 {self.desired_retention:.2f}")
-                print("新设置从下一次作答开始生效")
+                print(f"Target retention set to {self.desired_retention:.2f}")
+                print("Takes effect from the next answer")
             else:
-                print("请输入70-97之间的数字")
+                print("Enter a number between 70 and 97")
         except ValueError:
-            print("请输入有效的数字")
+            print("Enter a valid number")
 
 def main():
     """主函数"""
@@ -3328,10 +3382,10 @@ def main():
         app = WordStudyApp()
         app.main_menu()
     except KeyboardInterrupt:
-        print("\n\n程序已退出")
+        print("\n\nExited")
         sys.exit(0)
     except Exception as e:
-        print(f"错误: {e}")
+        print(f"Error: {e}")
         sys.exit(1)
 
 if __name__ == "__main__":

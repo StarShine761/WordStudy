@@ -96,13 +96,13 @@ class ExamReader(ConsoleReader):
         state = block["state"]
         status = ""
         if state == "ok":
-            status = f"   正确 你:{block['user']}"
+            status = f"   correct you:{block['user']}"
         elif state == "bad":
-            status = (f"   错误 你:{block['user'] or '-'} "
-                      f"正确:{'/'.join(block['expected']) or '-'}")
+            status = (f"   wrong you:{block['user'] or '-'} "
+                      f"answer:{'/'.join(block['expected']) or '-'}")
         elif state == "skip":
-            status = "   跳过"
-        head = f"{block['kind_label']} 第 {block['span']} 题{status}"
+            status = "   skipped"
+        head = f"{block['kind_label']} Q {block['span']}{status}"
         if current:
             head_style = S_REV
         else:
@@ -113,11 +113,11 @@ class ExamReader(ConsoleReader):
             if block.get("instruction"):
                 out.extend((ln, S_GREY) for ln in wrap_display(block["instruction"], w))
             if block.get("block_options"):
-                out.append(("选项:", S_YELLOW))
+                out.append(("Options:", S_YELLOW))
                 for option in block["block_options"]:
                     out.extend((ln, "") for ln in wrap_display(option, w))
             for item in block["items"]:
-                out.append((clip_display(f"第 {item['number']} 题", w), S_YELLOW))
+                out.append((clip_display(f"Q {item['number']}", w), S_YELLOW))
                 out.extend((ln, "") for ln in wrap_display(item["prompt"], w))
         else:
             item = block["items"][0]
@@ -125,7 +125,7 @@ class ExamReader(ConsoleReader):
             if block.get("instruction"):
                 out.extend((ln, S_GREY) for ln in wrap_display(block["instruction"], w))
             if block.get("block_options"):
-                out.append(("选项:", S_YELLOW))
+                out.append(("Options:", S_YELLOW))
                 for option in block["block_options"]:
                     out.extend((ln, "") for ln in wrap_display(option, w))
         return out
@@ -133,17 +133,17 @@ class ExamReader(ConsoleReader):
     def _summary_lines(self):
         s = self.session
         w = max(1, self.left_w)
-        lines = [(clip_display(f"成绩 {s.correct}/{s.answered} "
+        lines = [(clip_display(f"Score {s.correct}/{s.answered} "
                                f"{s.score * 100:.0f}%", w), S_YELLOW), ("", "")]
         if s.wrong_items:
-            lines.append(("错题:", S_RED))
+            lines.append(("Wrong:", S_RED))
             for item in s.wrong_items:
-                lines.extend((ln, "") for ln in wrap_display(f"第 {item['num']} 题", w))
+                lines.extend((ln, "") for ln in wrap_display(f"Q {item['num']}", w))
                 lines.extend((ln, "") for ln in wrap_display(
-                    f"你:{item['answer'] or '(空)'} 正确:{' / '.join(item['answers'])}", w))
+                    f"you:{item['answer'] or '(empty)'} answer:{' / '.join(item['answers'])}", w))
         else:
-            lines.append(("全部答对", S_GREEN))
-        lines.extend([("", ""), ("回车/q 返回，可继续滚动查看", S_GREY)])
+            lines.append(("All correct", S_GREEN))
+        lines.extend([("", ""), ("Enter/q back, scroll to view", S_GREY)])
         return lines
 
     # ------------------------------------------------------------ 输入
@@ -247,28 +247,28 @@ class ExamReader(ConsoleReader):
 
     def _footer(self):
         if self.finished:
-            text = (f"完成 {self.session.correct}/{self.session.answered} "
-                    f"{self.session.score * 100:.0f}%   [回车/q 返回] 可滚动查看")
+            text = (f"Done {self.session.correct}/{self.session.answered} "
+                    f"{self.session.score * 100:.0f}%   [Enter/q back] scroll to view")
             return fit(text, self.width, S_YELLOW)
         s = self.session
         block = s.blocks[s.current] if s.blocks else None
         span = block["span"] if block else ""
-        hint = "选字母后回车" if block and block["multi"] else "输入后回车提交"
-        text = f"第 {span} 题 > {self.answer}"
+        hint = "pick letters then Enter" if block and block["multi"] else "type then Enter"
+        text = f"Q {span} > {self.answer}"
         if self.feedback:
             text += f"   {self.feedback}"
         end = min(self.top + self.body_h, len(self.doc))
-        text += (f"   [{hint}] 已答 {s.answered}/{s.total} 正确 {s.correct}"
-                 f" | 行 {self.top + 1}-{end}/{len(self.doc)}")
+        text += (f"   [{hint}] answered {s.answered}/{s.total} correct {s.correct}"
+                 f" | lines {self.top + 1}-{end}/{len(self.doc)}")
         return fit(text, self.width, S_YELLOW)
 
     def _frame(self):
         if self.too_small:
-            return [fit("窗口太小", self.width, S_CYAN),
-                    fit("请放大终端后继续，Ctrl+C 退出", self.width, S_GREY)]
+            return [fit("Window too small", self.width, S_CYAN),
+                    fit("Enlarge the terminal to continue, Ctrl+C to quit", self.width, S_GREY)]
         rows = [
             fit(self.title, self.width, S_CYAN),
-            fit("双击查词 | 长按单词翻译整句 | 滚轮/方向键滚动 | Tab 跳到当前题 | 输入答案回车提交 | Ctrl+C 退出",
+            fit("Double-click: lookup | hold: translate sentence | wheel/arrows: scroll | Tab: current | Enter: submit | Ctrl+C: quit",
                 self.width, S_GREY),
         ]
         for i in range(self.body_h):
@@ -305,6 +305,6 @@ class ExamReader(ConsoleReader):
 def run_exam(title, body_text, session):
     dictionary = Dictionary()
     try:
-        ExamReader(title or "雅思阅读", body_text, dictionary, session).run()
+        ExamReader(title or "IELTS Reading", body_text, dictionary, session).run()
     finally:
         dictionary.close()

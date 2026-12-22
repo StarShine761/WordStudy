@@ -110,41 +110,41 @@ class ProgressDashboard:
         data = self.snapshot()
         vocab = data["vocabulary"]
         print("\n" + "=" * 58)
-        print("英语能力仪表盘（四维）")
+        print("English ability dashboard")
         print("=" * 58)
-        print("\n1. 单词记忆 / 识别")
-        print("   学习列表：{total} 词 | 已进入 FSRS：{studied} | 复习阶段：{reviewing}".format(**vocab))
-        print("   尚未学习：{unlearned} | 当前到期：{due}".format(**vocab))
-        print("   近 7 天复习：%s 次 | 正确率：%s" % (
+        print("\n1. Word memory / recognition")
+        print("   Study list: {total} | In FSRS: {studied} | Reviewing: {reviewing}".format(**vocab))
+        print("   Not learned: {unlearned} | Due now: {due}".format(**vocab))
+        print("   Reviews in 7 days: %s | Accuracy: %s" % (
             vocab["reviews_7d"], self._percent(vocab["accuracy_7d"])
         ))
-        for mode, title in (("fill", "2. 语境理解（句子填空）"),
-                            ("listening", "3. 听力识别（句子听力）"),
-                            ("translate", "4. 主动输出（中译英）")):
+        for mode, title in (("fill", "2. Context (fill in the blank)"),
+                            ("listening", "3. Listening"),
+                            ("translate", "4. Output (Chinese -> English)")):
             print("\n" + title)
             self._print_mode(data, mode)
-        print("\n待复习语境项目：%s 项" % data["due_context"])
-        print("\n近 7 天句子训练")
+        print("\nDue context items: %s" % data["due_context"])
+        print("\nSentence practice in 7 days")
         if not data["weekly"]:
-            print("   暂无记录")
+            print("   No records")
         else:
             for row in data["weekly"]:
                 rate = 100.0 * row["correct"] / row["attempts"] if row["attempts"] else 0
-                print("   {day}：{attempts} 次，正确率 {rate:.1f}%".format(rate=rate, **row))
-        print("\n说明：单词维度来自 FSRS；其余三维来自句子训练记录。")
-        print("正确率只统计实际作答记录；没有练习记录时显示 --，不代表 0%。")
+                print("   {day}: {attempts} attempts, {rate:.1f}% correct".format(rate=rate, **row))
+        print("\nNote: the word dimension comes from FSRS; the other three from sentence practice logs.")
+        print("Accuracy counts real answers only; -- means no records, not 0%.")
         print("=" * 58)
 
     def _print_mode(self, data, mode):
         item = data["context"].get(mode)
         if not item:
-            print("   暂无训练记录")
+            print("   No records")
             return
-        print("   累计：{attempts} 次 | 覆盖：{words} 个词 | 正确率：{accuracy}".format(
+        print("   Total: {attempts} | Words: {words} | Accuracy: {accuracy}".format(
             attempts=item["attempts"], words=item["words"],
             accuracy=self._percent(item["accuracy"])
         ))
-        print("   近 7 天：{attempts_7d} 次 | 正确率：{accuracy_7d} | 平均耗时：{avg_seconds} 秒".format(
+        print("   Last 7 days: {attempts_7d} | Accuracy: {accuracy_7d} | Avg: {avg_seconds}s".format(
             attempts_7d=item["attempts_7d"],
             accuracy_7d=self._percent(item["accuracy_7d"]),
             avg_seconds=item["avg_seconds"]

@@ -425,7 +425,7 @@ class ConsoleReader:
     FOOTER_ROWS = 1
 
     def __init__(self, title, body_text, dictionary):
-        self.title = f"阅读 | {title}"
+        self.title = f"Reading | {title}"
         self.body = body_text
         self.dictionary = dictionary
 
@@ -480,21 +480,21 @@ class ConsoleReader:
         self.hout = _kernel32.GetStdHandle(STD_OUTPUT)
         invalid = (None, 0, ctypes.c_void_p(-1).value)
         if self.hin in invalid or self.hout in invalid:
-            raise RuntimeError("当前环境没有可用的控制台")
+            raise RuntimeError("No usable console in this environment")
         in_mode, out_mode = wintypes.DWORD(), wintypes.DWORD()
         if not _kernel32.GetConsoleMode(self.hin, ctypes.byref(in_mode)):
-            raise RuntimeError("标准输入不是交互式终端")
+            raise RuntimeError("Standard input is not an interactive terminal")
         if not _kernel32.GetConsoleMode(self.hout, ctypes.byref(out_mode)):
-            raise RuntimeError("标准输出不是交互式终端")
+            raise RuntimeError("Standard output is not an interactive terminal")
         self._in_mode = in_mode.value
         self._out_mode = out_mode.value
         new_in = (in_mode.value | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS) & ~(
             ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE)
         if not _kernel32.SetConsoleMode(self.hin, new_in):
-            raise RuntimeError("无法启用控制台鼠标输入")
+            raise RuntimeError("Cannot enable console mouse input")
         if not _kernel32.SetConsoleMode(
                 self.hout, out_mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING):
-            raise RuntimeError("终端不支持 ANSI 转义")
+            raise RuntimeError("Terminal does not support ANSI escapes")
         sys.stdout.write(ALT_ON)
         sys.stdout.flush()
         self._alt = True
@@ -520,10 +520,10 @@ class ConsoleReader:
                     return True
                 continue
             if result != WAIT_OBJECT_0:
-                raise RuntimeError("读取终端输入失败")
+                raise RuntimeError("Failed to read terminal input")
             count = wintypes.DWORD()
             if not _kernel32.ReadConsoleInputW(self.hin, records, 32, ctypes.byref(count)):
-                raise RuntimeError("读取终端输入失败")
+                raise RuntimeError("Failed to read terminal input")
             for i in range(count.value):
                 if not self._handle(records[i]):
                     return False
@@ -705,7 +705,7 @@ class ConsoleReader:
         self.panel_source = ""
         self.panel_sentence = sentence
         self.panel_translation = self._translation_cache.get(sentence, "")
-        self.panel_translate_status = "" if self.panel_translation else "正在翻译整句…"
+        self.panel_translate_status = "" if self.panel_translation else "Translating..."
         self._build_panel()
         self._draw()
         if not self.panel_translation:
@@ -716,14 +716,14 @@ class ConsoleReader:
         try:
             translated = translate_sentence(sentence)
         except OnlineLookupError as exc:
-            self.panel_translate_status = f"整句翻译失败（{exc}），请稍后重试"
+            self.panel_translate_status = f"Sentence translation failed ({exc}), try again later"
         else:
             if translated:
                 self._translation_cache[sentence] = translated
                 self.panel_translation = translated
                 self.panel_translate_status = ""
             else:
-                self.panel_translate_status = "未获取到整句译文"
+                self.panel_translate_status = "No translation returned"
         self._build_panel()
         self.dirty = True
 
@@ -759,21 +759,21 @@ class ConsoleReader:
         self.dirty = True
 
     def _lookup_online(self, word):
-        self.panel_status = "正在联网查询释义…"
+        self.panel_status = "Looking up online..."
         self._build_panel()
         self._draw()
         try:
             entry = self.dictionary.fetch_and_store(word)
         except OnlineLookupError as exc:
             entry = None
-            self.panel_status = f"联网查询失败（{exc}），请稍后重试"
+            self.panel_status = f"Online lookup failed ({exc}), try again later"
         else:
             if entry:
                 self.panel_entry = entry
                 self.panel_source = "online"
                 self.panel_status = ""
             else:
-                self.panel_status = "联网也未找到该词释义"
+                self.panel_status = "No meaning found online either"
         self._build_panel()
         self.dirty = True
 
@@ -801,7 +801,7 @@ class ConsoleReader:
     def _resize(self):
         info = CONSOLE_SCREEN_BUFFER_INFO()
         if not _kernel32.GetConsoleScreenBufferInfo(self.hout, ctypes.byref(info)):
-            raise RuntimeError("无法读取终端尺寸")
+            raise RuntimeError("Cannot read terminal size")
         width = info.srWindow.Right - info.srWindow.Left + 1
         height = info.srWindow.Bottom - info.srWindow.Top + 1
         self._apply_layout(width, height, (info.srWindow.Left, info.srWindow.Top))
@@ -868,7 +868,7 @@ class ConsoleReader:
         if self.sel:
             entry = self.panel_entry
             if self.panel_sentence:
-                rows.append(("整句翻译", S_YELLOW))
+                rows.append(("Sentence translation", S_YELLOW))
                 if self.panel_translation:
                     rows.extend((line, "") for line
                                 in wrap_display(self.panel_translation, inner))
@@ -879,13 +879,13 @@ class ConsoleReader:
                 rows.extend((line, S_GREY) for line
                             in wrap_display(self.panel_sentence, inner))
                 rows.append(("", ""))
-                rows.append((f"单词 {self.panel_word}", S_YELLOW))
+                rows.append((f"Word {self.panel_word}", S_YELLOW))
             else:
                 rows.append((self.panel_word, S_YELLOW))
             if entry:
                 phonetics = " ".join(p for p in (
-                    f"英 {entry['uk']}" if entry["uk"] else "",
-                    f"美 {entry['us']}" if entry["us"] else "",
+                    f"UK {entry['uk']}" if entry["uk"] else "",
+                    f"US {entry['us']}" if entry["us"] else "",
                 ) if p)
                 if phonetics:
                     rows.extend((line, S_GREY) for line in wrap_display(phonetics, inner))
@@ -895,29 +895,30 @@ class ConsoleReader:
                     rows.extend((line, "") for line in wrap_display(meaning, inner))
                 if entry["word"].lower() != self.panel_word.lower():
                     rows.append(("", ""))
-                    rows.append((f"原形 {entry['word']}", S_GREY))
+                    rows.append((f"Base form {entry['word']}", S_GREY))
                 if self.panel_source == "online":
                     rows.append(("", ""))
-                    note = ("已联网查询并存入词库" if entry.get("stored", True)
-                            else "已联网查询（写入词库失败）")
+                    note = ("Looked up online and saved"
+                            if entry.get("stored", True)
+                            else "Looked up online (failed to save)")
                     rows.append((note, S_GREY))
             elif self.panel_status:
                 rows.extend((line, S_GREY) for line in wrap_display(self.panel_status, inner))
             elif entry:
-                rows.append(("该词释义在词库中不可用", S_GREY))
+                rows.append(("Meaning unavailable in the offline dictionary", S_GREY))
             else:
-                rows.append(("离线词库未收录", S_GREY))
+                rows.append(("Not found in the offline dictionary", S_GREY))
         self.panel = rows[: self.body_h]
 
     # ------------------------------------------------------------ 绘制
 
     def _frame(self):
         if self.too_small:
-            return [fit("窗口太小", self.width, S_CYAN),
-                    fit("请放大终端后继续，按 q 退出", self.width, S_GREY)]
+            return [fit("Window too small", self.width, S_CYAN),
+                    fit("Enlarge the terminal to continue, q to quit", self.width, S_GREY)]
         rows = [
             fit(self.title, self.width, S_CYAN),
-            fit("双击单词查释义 | 长按单词翻译整句 | 点击别处隐藏 | 方向键/PgUp/PgDn/滚轮翻页 | 回车/q 返回",
+            fit("Double-click: lookup | hold: translate sentence | click elsewhere: hide | arrows/PgUp/PgDn/wheel: scroll | Enter/q: back",
                 self.width, S_GREY),
         ]
         for i in range(self.body_h):
@@ -926,7 +927,7 @@ class ConsoleReader:
             rows.append(self._render_left(line, index) + " " * self.gap_w
                         + S_DIM + "│" + S_RESET + " " + self._render_panel(i))
         end = min(self.top + self.body_h, len(self.lines))
-        rows.append(fit(f"第 {self.top + 1}-{end} 行 / 共 {len(self.lines)} 行",
+        rows.append(fit(f"lines {self.top + 1}-{end} / {len(self.lines)}",
                         self.width, S_GREY))
         return rows
 
@@ -991,9 +992,9 @@ class ConsoleReader:
 
 def show_passage(title, body_text):
     if _kernel32 is None:
-        raise RuntimeError("仅支持 Windows 控制台")
+        raise RuntimeError("Windows console only")
     dictionary = Dictionary()
     try:
-        ConsoleReader(title or "阅读原文", body_text, dictionary).run()
+        ConsoleReader(title or "Passage", body_text, dictionary).run()
     finally:
         dictionary.close()

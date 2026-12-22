@@ -31,14 +31,14 @@ C_DIM = "\033[2m"
 C_RESET = "\033[0m"
 
 QTYPE_NAMES = {
-    "spell": "首字母拼写",
-    "choice": "单项选择",
-    "wordform": "词形/选词填空",
-    "dialogue": "补全对话",
-    "transform": "句型转换",
-    "translate": "句子翻译",
-    "cloze": "完形填空",
-    "reading": "阅读理解",
+    "spell": "Spelling",
+    "choice": "Multiple choice",
+    "wordform": "Word form",
+    "dialogue": "Dialogue",
+    "transform": "Transformation",
+    "translate": "Translation",
+    "cloze": "Cloze",
+    "reading": "Reading",
 }
 
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮"
@@ -332,7 +332,7 @@ class NcePractice:
         except ValueError:
             bank = None
         if bank:
-            print("%s词库：%s%s" % (C_DIM, " / ".join(bank), C_RESET))
+            print("%sWords: %s%s" % (C_DIM, " / ".join(bank), C_RESET))
 
     def _print_dialogue(self, question):
         try:
@@ -357,10 +357,10 @@ class NcePractice:
     def _print_question(self, question):
         qtype = question["qtype"]
         if qtype != "dialogue":
-            print("\n%s第%s题%s" % (C_NOTE, question["seq"], C_RESET))
+            print("\n%sQuestion %s%s" % (C_NOTE, question["seq"], C_RESET))
             prompt = question["prompt"]
             if question["instruction"]:
-                prompt = "%s  （%s）" % (prompt, question["instruction"])
+                prompt = "%s  (%s)" % (prompt, question["instruction"])
             for line in prompt.split("\n"):
                 print("  " + line)
         if qtype in {"choice", "cloze", "reading"}:
@@ -389,7 +389,7 @@ class NcePractice:
                 return ""
             if validator is None or validator(value):
                 return value
-            print("%s输入无效，请重新输入（9=看答案，q=退出）%s" % (C_ERR, C_RESET))
+            print("%sInvalid input, try again (9=show answer, q=quit)%s" % (C_ERR, C_RESET))
 
     def _eval_question(self, question, mode):
         """交互式做完一道题，返回 (answered, correct, wrong_item)。"""
@@ -408,13 +408,13 @@ class NcePractice:
             except ValueError:
                 pass
             valid = {chr(65 + i) for i in range(option_count)}
-            value = self._ask_until_valid("  你的选择 (A-%s): " % chr(64 + option_count),
+            value = self._ask_until_valid("  Your choice (A-%s): " % chr(64 + option_count),
                                           lambda v: v.upper() in valid)
             if value == "":
-                print("%s  已跳过（不计分）%s" % (C_DIM, C_RESET))
+                print("%s  Skipped (not scored)%s" % (C_DIM, C_RESET))
                 return False, False, None
             if value == "9":
-                print("%s  答案：%s%s" % (C_HEAD, " / ".join(answers[0] if answers else []), C_RESET))
+                print("%s  Answer: %s%s" % (C_HEAD, " / ".join(answers[0] if answers else []), C_RESET))
                 self._record(question, "9", False, mode, True,
                              int((time.time() - started) * 1000))
                 return True, False, (question, "9", answers)
@@ -424,13 +424,13 @@ class NcePractice:
         elif qtype == "dialogue":
             blank_index = int(question["seq"]) - 1
             print("  %s%s%s" % (C_DIM, question["prompt"], C_RESET))
-            print("  %s当前是第 %d 空%s" % (C_DIM, blank_index + 1, C_RESET))
-            value = self._ask_until_valid("  第%d空: " % (blank_index + 1), None)
+            print("  %sBlank %d%s" % (C_DIM, blank_index + 1, C_RESET))
+            value = self._ask_until_valid("  Blank %d: " % (blank_index + 1), None)
             if value == "":
-                print("%s  已跳过（不计分）%s" % (C_DIM, C_RESET))
+                print("%s  Skipped (not scored)%s" % (C_DIM, C_RESET))
                 return False, False, None
             if value == "9":
-                print("%s  答案：%s%s" % (C_HEAD, " / ".join(answers[0] if answers else []), C_RESET))
+                print("%s  Answer: %s%s" % (C_HEAD, " / ".join(answers[0] if answers else []), C_RESET))
                 self._record(question, "9", False, mode, True,
                              int((time.time() - started) * 1000))
                 return True, False, (question, "9", answers)
@@ -438,14 +438,14 @@ class NcePractice:
             user_parts.append(value)
         else:
             for index, group in enumerate(answers, start=1):
-                label = "第%d空" % index if len(answers) > 1 else "答案"
+                label = "Blank %d" % index if len(answers) > 1 else "Answer"
                 value = self._ask_until_valid("  %s: " % label, None)
                 if value == "":
-                    print("%s  已跳过（不计分）%s" % (C_DIM, C_RESET))
+                    print("%s  Skipped (not scored)%s" % (C_DIM, C_RESET))
                     return False, False, None
                 if value == "9":
                     flat = " / ".join("/".join(g) for g in answers)
-                    print("%s  答案：%s%s" % (C_HEAD, flat, C_RESET))
+                    print("%s  Answer: %s%s" % (C_HEAD, flat, C_RESET))
                     self._record(question, "9", False, mode, True,
                                  int((time.time() - started) * 1000))
                     return True, False, (question, "9", answers)
@@ -463,9 +463,9 @@ class NcePractice:
 
         flat_answer = " / ".join("/".join(g) for g in answers)
         if ok:
-            print("%s  正确%s" % (C_OK, C_RESET))
+            print("%s  Correct%s" % (C_OK, C_RESET))
         else:
-            print("%s  错误，正确答案：%s%s" % (C_ERR, flat_answer, C_RESET))
+            print("%s  Wrong. Answer: %s%s" % (C_ERR, flat_answer, C_RESET))
             if issues:
                 for item in issues[:3]:
                     print("%s    · %s%s" % (C_ERR, item, C_RESET))
@@ -474,7 +474,7 @@ class NcePractice:
     def _run_questions(self, questions, mode, title, shuffle=False,
                        unit_id=None, start_index=0):
         if not questions:
-            print("\n没有可练习的题目。")
+            print("\nNo questions to practice.")
             return
         questions = list(questions)
         if shuffle:
@@ -482,9 +482,9 @@ class NcePractice:
         total = len(questions)
         start_index = max(0, min(start_index, total - 1))
         if start_index:
-            title = "%s（从第 %d 题继续）" % (title, start_index + 1)
+            title = "%s (continue from Q%d)" % (title, start_index + 1)
         print("\n" + "=" * 60)
-        print("%s（共 %d 题，9=看答案，q=退出）" % (title, total))
+        print("%s (%d questions, 9=show answer, q=quit)" % (title, total))
         print("=" * 60)
         answered = correct = 0
         wrong_items = []
@@ -508,13 +508,13 @@ class NcePractice:
                     if unit_id is not None:
                         self._save_progress(unit_id, offset, total)
         except _StopSession:
-            print("\n%s已退出本次练习%s" % (C_DIM, C_RESET))
+            print("\n%sPractice session exited%s" % (C_DIM, C_RESET))
         if answered:
             rate = correct * 100.0 / answered
             print("\n" + "-" * 60)
-            print("本次完成 %d 题，正确 %d 题，正确率 %.1f%%" % (answered, correct, rate))
+            print("Done %d, correct %d, accuracy %.1f%%" % (answered, correct, rate))
             if wrong_items:
-                print("错题：")
+                print("Wrong:")
                 for question, user, answers in wrong_items[:12]:
                     flat = " / ".join("/".join(g) for g in answers)
                     print("  Lesson %s-%s %s %s → %s" % (
@@ -527,27 +527,27 @@ class NcePractice:
     def run(self):
         books = self._books()
         if not books:
-            print("\n还没有新概念题库，先运行：python import_nce.py")
+            print("\nNo NCE question bank yet. Run: python import_nce.py")
             return
         while True:
             wrong_count = self.conn.execute(
                 "SELECT COUNT(*) FROM nce_wrong WHERE last_action='wrong'").fetchone()[0]
             book = books[0] if len(books) == 1 else None
             print("\n" + "=" * 60)
-            print("新概念英语练习")
+            print("New Concept English practice")
             print("=" * 60)
             for item in books:
-                print("  %s：已导入 %d 单元 / %d 题" % (item["title"], item["unit_count"], item["question_count"]))
-            print("待巩固错题：%d" % wrong_count)
+                print("  %s: %d units / %d questions" % (item["title"], item["unit_count"], item["question_count"]))
+            print("Wrong to review: %d" % wrong_count)
             print("=" * 60)
-            print("1. 按课练习（按大题顺序做完一个单元）")
-            print("2. 题型专项（随机抽某一题型）")
-            print("3. 单元小测（打乱顺序，随机 15 题）")
-            print("4. 错题重练")
-            print("5. 进度统计")
-            print("0. 返回")
+            print("1. Practice by unit (in section order)")
+            print("2. Practice by question type")
+            print("3. Unit quiz (shuffled, 15 random questions)")
+            print("4. Wrong-question retry")
+            print("5. Progress stats")
+            print("0. Back")
             print("=" * 60)
-            choice = input("请选择 (0-5): ").strip()
+            choice = input("Select (0-5): ").strip()
             if choice == "0":
                 return
             if choice in {"1", "2", "3"}:
@@ -565,16 +565,16 @@ class NcePractice:
             elif choice == "5":
                 self._show_stats(books)
             else:
-                print("无效选择")
+                print("Invalid choice")
 
     def _choose_book(self, books):
         if len(books) == 1:
             return books[0]
-        print("\n请选择教材：")
+        print("\nSelect a book:")
         for index, book in enumerate(books, start=1):
             print("%d. %s" % (index, book["title"]))
-        print("0. 返回")
-        value = input("请选择: ").strip()
+        print("0. Back")
+        value = input("Select: ").strip()
         if value == "0" or not value.isdigit():
             return None
         index = int(value) - 1
@@ -583,32 +583,32 @@ class NcePractice:
     def _practice_unit(self, book):
         units = self._units(book["id"])
         if not units:
-            print("\n该书还没有导入单元。")
+            print("\nNo units imported for this book.")
             return
         while True:
             progress = {row["unit_id"]: row["last_index"] for row in self.conn.execute(
                 "SELECT unit_id, last_index FROM nce_progress")}
             print("\n" + "=" * 60)
-            print("%s - 选择单元" % book["title"])
+            print("%s - select a unit" % book["title"])
             print("=" * 60)
             for unit in units:
                 mark = ""
                 if unit["id"] in progress and 0 < progress[unit["id"]] < unit["total"]:
-                    mark = "  →第%d题续" % (progress[unit["id"]] + 1)
-                print("%2d. Lesson %s-%s  %-38s %2d/%2d 题%s" % (
+                    mark = "  -> Q%d" % (progress[unit["id"]] + 1)
+                print("%2d. Lesson %s-%s  %-38s %2d/%2d%s" % (
                     unit["unit_no"], unit["lesson_from"], unit["lesson_to"],
                     (unit["title_en"] or "")[:38], unit["done"], unit["total"], mark))
-            print(" 0. 返回")
-            value = input("请选择单元: ").strip()
+            print(" 0. Back")
+            value = input("Select unit: ").strip()
             if value == "0":
                 return
             if not value.isdigit():
-                print("无效选择")
+                print("Invalid choice")
                 continue
             unit_no = int(value)
             unit = next((u for u in units if u["unit_no"] == unit_no), None)
             if not unit:
-                print("无效选择")
+                print("Invalid choice")
                 continue
             questions = self._questions(unit_id=unit["id"])
             start_index = 0
@@ -623,74 +623,74 @@ class NcePractice:
     def _practice_section(self, book):
         rows = self._qtypes(book["id"])
         if not rows:
-            print("\n题库为空。")
+            print("\nQuestion bank is empty.")
             return
         print("\n" + "=" * 60)
-        print("题型专项 - %s" % book["title"])
+        print("Question type drill - %s" % book["title"])
         print("=" * 60)
         for index, row in enumerate(rows, start=1):
-            print("%d. %s（%d 题）" % (index, QTYPE_NAMES.get(row["qtype"], row["qtype"]), row["n"]))
-        print("0. 返回")
-        value = input("请选择题型: ").strip()
+            print("%d. %s (%d questions)" % (index, QTYPE_NAMES.get(row["qtype"], row["qtype"]), row["n"]))
+        print("0. Back")
+        value = input("Select question type: ").strip()
         if value == "0" or not value.isdigit():
             return
         index = int(value) - 1
         if not 0 <= index < len(rows):
-            print("无效选择")
+            print("Invalid choice")
             return
         qtype = rows[index]["qtype"]
-        count_input = input("抽题数量（回车=20）: ").strip()
+        count_input = input("Number of questions (Enter=20): ").strip()
         count = int(count_input) if count_input.isdigit() and int(count_input) > 0 else 20
         pool = self._questions(book_id=book["id"], qtype=qtype)
         sample = random.sample(pool, min(count, len(pool)))
-        self._run_questions(sample, "drill", "题型专项 - %s" % QTYPE_NAMES.get(qtype, qtype))
+        self._run_questions(sample, "drill", "Question type drill - %s" % QTYPE_NAMES.get(qtype, qtype))
 
     def _practice_quiz(self, book):
         units = self._units(book["id"])
         print("\n" + "=" * 60)
-        print("单元小测 - %s" % book["title"])
+        print("Unit quiz - %s" % book["title"])
         print("=" * 60)
         for unit in units:
             print("%2d. Lesson %s-%s  %s" % (unit["unit_no"], unit["lesson_from"],
                                              unit["lesson_to"], (unit["title_en"] or "")[:38]))
-        print(" 0. 返回")
-        value = input("请选择单元: ").strip()
+        print(" 0. Back")
+        value = input("Select unit: ").strip()
         if value == "0" or not value.isdigit():
             return
         unit = next((u for u in units if u["unit_no"] == int(value)), None)
         if not unit:
-            print("无效选择")
+            print("Invalid choice")
             return
         pool = self._questions(unit_id=unit["id"])
         sample = random.sample(pool, min(15, len(pool)))
         self._run_questions(sample, "quiz",
-                            "单元小测 Lesson %s-%s" % (unit["lesson_from"], unit["lesson_to"]),
+                            "Unit quiz Lesson %s-%s" % (unit["lesson_from"], unit["lesson_to"]),
                             shuffle=True)
 
     def _practice_wrong(self):
         while True:
             rows = self._wrong_questions()
             if not rows:
-                print("\n错题本是空的。")
+                print("\nWrong-question list is empty.")
                 return
             print("\n" + "=" * 60)
-            print("错题重练（%d 题）" % len(rows))
+            print("Wrong-question retry (%d)" % len(rows))
             print("=" * 60)
             preview = rows[:20]
             for index, row in enumerate(preview, start=1):
-                mark = "待巩固" if row["last_action"] == "wrong" else "已答对"
+                mark = "to review" if row["last_action"] == "wrong" else "corrected"
                 print("%2d. [%s] Lesson %s %s %s" % (
                     index, mark, row["lesson_from"], row["section_no"],
                     row["prompt"].split("\n")[0][:32]))
-            print("== 直接回车开始重练，0 返回 ==")
+            print("== Enter to start retry, 0 = back ==")
             value = input("> ").strip()
             if value == "0":
                 return
-            self._run_questions(rows, "wrong", "错题重练")
+            self._run_questions(rows, "wrong", "Wrong-question retry")
 
     def _show_stats(self, books):
         print("\n" + "=" * 60)
-        print("新概念练习进度")
+        print("NCE practice progress")
         print("=" * 60)
         for book in books:
             print("\n%s" % book["title"])
@@ -705,7 +705,7 @@ class NcePractice:
             """, (book["id"],)).fetchall()
             for row in rows:
                 rate = (row["done"] * 100.0 / row["total"]) if row["total"] else 0
-                print("  单元%02d Lesson %s-%s  %d/%d 题  %.0f%%" % (
+                print("  Unit %02d Lesson %s-%s  %d/%d  %.0f%%" % (
                     row["unit_no"], row["lesson_from"], row["lesson_to"],
                     row["done"], row["total"], rate))
             type_rows = self.conn.execute("""
@@ -718,15 +718,15 @@ class NcePractice:
                 WHERE u.book_id=? GROUP BY s.qtype ORDER BY attempts DESC
             """, (book["id"],)).fetchall()
             if type_rows:
-                print("  按题型：")
+                print("  By question type:")
                 for row in type_rows:
                     rate = (row["correct"] * 100.0 / row["attempts"]) if row["attempts"] else 0
-                    print("    %-10s 作答 %d 次，正确率 %.0f%%" % (
+                    print("    %-10s %d attempts, %.0f%% correct" % (
                         QTYPE_NAMES.get(row["qtype"], row["qtype"]), row["attempts"], rate))
         total_attempts = self.conn.execute("SELECT COUNT(*) FROM nce_attempt").fetchone()[0]
-        print("\n累计作答 %d 次" % total_attempts)
+        print("\nTotal attempts: %d" % total_attempts)
         print("=" * 60)
-        input("回车返回")
+        input("Press Enter to return")
 
 
 def main():

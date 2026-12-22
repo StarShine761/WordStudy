@@ -23,20 +23,20 @@ C_NOTE = "\033[1;35m"
 WIDTH = 78
 
 KIND_NAMES = {
-    "single_choice": "单选题",
-    "multi_choice": "多选题",
-    "true_false_not_given": "判断题 TRUE / FALSE / NOT GIVEN",
-    "yes_no_not_given": "判断题 YES / NO / NOT GIVEN",
-    "matching": "匹配题",
-    "classification": "分类题",
-    "summary_completion": "摘要填空",
-    "sentence_completion": "句子填空",
-    "table_completion": "表格填空",
-    "diagram_completion": "图示填空",
-    "short_answer": "简答题",
+    "single_choice": "Single choice",
+    "multi_choice": "Multiple choice",
+    "true_false_not_given": "TRUE / FALSE / NOT GIVEN",
+    "yes_no_not_given": "YES / NO / NOT GIVEN",
+    "matching": "Matching",
+    "classification": "Classification",
+    "summary_completion": "Summary completion",
+    "sentence_completion": "Sentence completion",
+    "table_completion": "Table completion",
+    "diagram_completion": "Diagram completion",
+    "short_answer": "Short answer",
 }
 
-FREQ_NAMES = {"high": "高频", "medium": "中频", "low": "低频"}
+FREQ_NAMES = {"high": "high", "medium": "medium", "low": "low"}
 
 
 def wrap_text(text, width=WIDTH, indent="  "):
@@ -82,11 +82,11 @@ class ReadingPractice:
             "SELECT name FROM sqlite_master WHERE type='table' AND name='reading_passage'"
         ).fetchone()
         if not row:
-            print("\n还没有雅思阅读题库。")
-            print("   请先运行: python import_reading.py")
+            print("\nNo IELTS reading bank yet.")
+            print("   Run: python import_reading.py")
             return False
         if not self.conn.execute("SELECT 1 FROM reading_passage LIMIT 1").fetchone():
-            print("\n阅读题库为空，请先运行: python import_reading.py")
+            print("\nReading bank is empty. Run: python import_reading.py")
             return False
         return True
 
@@ -97,20 +97,20 @@ class ReadingPractice:
             return
         while True:
             print("\n" + "=" * 60)
-            print("雅思阅读训练")
+            print("IELTS reading practice")
             print("=" * 60)
             passages, questions, attempts, wrongs = self._counts()
-            print(f"题库: {passages} 篇 / {questions} 题 | 已练 {attempts} 套 | 错题 {wrongs} 道")
+            print(f"Bank: {passages} passages / {questions} questions | Tried {attempts} | Wrong {wrongs}")
             print("-" * 60)
-            print("1. 按 P1 / P2 / P3 选套题")
-            print("2. 随机一套")
-            print("3. 高频优先随机")
-            print("4. 错题重练")
-            print("5. 练习记录")
-            print("6. 每日单词短文（8.6）")
-            print("0. 返回主菜单")
+            print("1. Choose a set by P1 / P2 / P3")
+            print("2. Random set")
+            print("3. Random set (high frequency first)")
+            print("4. Wrong-question retry")
+            print("5. Practice records")
+            print("6. Daily word passage (8.6)")
+            print("0. Back to main menu")
             print("=" * 60)
-            choice = input("请选择 (0-6): ").strip()
+            choice = input("Select (0-6): ").strip()
             try:
                 if choice == "0":
                     break
@@ -136,9 +136,9 @@ class ReadingPractice:
                     finally:
                         daily.close()
                 else:
-                    print("无效选择")
+                    print("Invalid choice")
             except KeyboardInterrupt:
-                print("\n已返回阅读菜单")
+                print("\nBack to reading menu")
 
     def _counts(self):
         c = self.conn
@@ -151,14 +151,14 @@ class ReadingPractice:
     def _choose_category(self):
         while True:
             print("\n" + "=" * 60)
-            print("选择套题类型")
+            print("Choose set type")
             print("=" * 60)
-            print("1. P1 (Passage 1, 较易)")
-            print("2. P2 (Passage 2, 中等)")
-            print("3. P3 (Passage 3, 较难)")
-            print("0. 返回")
+            print("1. P1 (Passage 1, easier)")
+            print("2. P2 (Passage 2, medium)")
+            print("3. P3 (Passage 3, harder)")
+            print("0. Back")
             print("=" * 60)
-            choice = input("请选择 (0-3): ").strip()
+            choice = input("Select (0-3): ").strip()
             if choice == "0":
                 return
             if choice in ("1", "2", "3"):
@@ -177,13 +177,13 @@ class ReadingPractice:
             (category,),
         ).fetchall()
         if not rows:
-            print(f"没有 {category} 套题")
+            print(f"No {category} sets")
             return
         page, per = 0, 12
         pages = math.ceil(len(rows) / per)
         while True:
             print("\n" + "=" * 60)
-            print(f"{category} 套题（共 {len(rows)} 篇）  第 {page + 1}/{pages} 页")
+            print(f"{category} sets ({len(rows)} passages)  page {page + 1}/{pages}")
             print("=" * 60)
             start = page * per
             for i, r in enumerate(rows[start:start + per], start=start + 1):
@@ -192,9 +192,9 @@ class ReadingPractice:
                 title = r["title"]
                 if len(title) > 42:
                     title = title[:40] + "…"
-                print(f"{i:>3}. [{freq}] {title}  ({r['total_questions']}题, 最佳 {best})")
+                print(f"{i:>3}. [{freq}] {title}  ({r['total_questions']}q, best {best})")
             print("-" * 60)
-            print(f"输入编号开始练习 | n 下一页 | p 上一页 | 0 返回")
+            print(f"Enter number to practice | n next | p prev | 0 back")
             choice = input(">>> ").strip().lower()
             if choice == "0":
                 return
@@ -205,13 +205,13 @@ class ReadingPractice:
                 page = max(page - 1, 0)
                 continue
             if not choice.isdigit():
-                print("无效输入")
+                print("Invalid input")
                 continue
             index = int(choice) - 1
             if 0 <= index < len(rows):
                 self._practice_passage(rows[index]["id"])
             else:
-                print("编号超出范围")
+                print("Number out of range")
 
     def _practice_random(self, frequency=None):
         sql = "SELECT id, title FROM reading_passage"
@@ -222,9 +222,9 @@ class ReadingPractice:
         sql += " ORDER BY RANDOM() LIMIT 1"
         row = self.conn.execute(sql, params).fetchone()
         if not row:
-            print("题库为空")
+            print("Bank is empty")
             return
-        print(f"\n抽到: {row['title']}")
+        print(f"\nPicked: {row['title']}")
         self._practice_passage(row["id"])
 
     # ------------------------------------------------------------ 练习
@@ -234,7 +234,7 @@ class ReadingPractice:
             "SELECT * FROM reading_passage WHERE id = ?", (passage_id,)
         ).fetchone()
         if not p:
-            print("找不到这篇阅读")
+            print("Passage not found")
             return
         groups = self.conn.execute(
             "SELECT * FROM reading_group WHERE passage_id = ? ORDER BY seq", (passage_id,)
@@ -251,17 +251,17 @@ class ReadingPractice:
             if qs:
                 plan.append((g, qs))
         if not plan:
-            print("这篇没有可练的题目")
+            print("No questions to practice in this passage")
             return
         total = sum(len(qs) for _, qs in plan)
 
         print("\n" + "=" * 60)
         print(f"{p['title']}")
-        print(f"类型: {p['category']} · {FREQ_NAMES.get(p['frequency'], p['frequency'])} | "
-              f"本次 {total} 题 | 来源: GPL-3.0 公开题库")
+        print(f"Type: {p['category']} · {FREQ_NAMES.get(p['frequency'], p['frequency'])} | "
+              f"{total} questions | Source: GPL-3.0 public bank")
         print("=" * 60)
         if only_question_ids is not None:
-            print("错题重练模式：只考错过的题")
+            print("Wrong retry mode: only previously wrong questions")
         width = max(40, shutil.get_terminal_size((100, 30)).columns)
         session = ExamSession(self, p, plan)
         try:
@@ -276,7 +276,7 @@ class ReadingPractice:
                 if session.answered:
                     session.report()
                     return
-                print("无法打开全屏答题界面，改用普通模式")
+                print("Cannot open the fullscreen exam UI; using plain mode")
             else:
                 session.report()
                 return
@@ -329,19 +329,19 @@ class ReadingPractice:
         }
 
     def _print_passage(self, body_text, width):
-        print(f"\n{C_TITLE}原文{C_RESET}")
+        print(f"\n{C_TITLE}Passage{C_RESET}")
         print("-" * 60)
-        for line in wrap_text(body_text or "（原文为空）", width=width, indent=""):
+        for line in wrap_text(body_text or "(empty passage)", width=width, indent=""):
             print(line)
 
     def _print_exam(self, plan, width):
         total = sum(len(qs) for _, qs in plan)
-        print(f"\n{C_TITLE}题目（共 {total} 题）{C_RESET}")
+        print(f"\n{C_TITLE}Questions ({total}){C_RESET}")
         print("-" * 60)
         for group, questions in plan:
             span = self._number_span([str(q["display_number"]) for q in questions])
             print(f"\n{C_HEAD}{KIND_NAMES.get(group['kind'], group['kind'])}{C_RESET}  "
-                  f"{C_DIM}第 {span} 题{C_RESET}")
+                  f"{C_DIM}Q {span}{C_RESET}")
             instruction = (group["instruction"] or "").strip()
             if instruction:
                 for line in wrap_text(instruction, width=width):
@@ -361,12 +361,12 @@ class ReadingPractice:
             shared = bool(displays[0]) and all(d == displays[0] for d in displays)
             is_multi_block = group["kind"] == "multi_choice" and len(questions) > 1
             if shared and not is_multi_block and not self._options_reflected(displays[0], instr_flat):
-                print("选项:")
+                print("Options:")
                 for line in self._option_lines(displays[0], width):
                     print(line)
 
             if is_multi_block:
-                print(f"\n{C_TITLE}第 {span} 题（多选，从选项中选 {len(questions)} 个）{C_RESET}")
+                print(f"\n{C_TITLE}Q {span} (multiple choice: pick {len(questions)}){C_RESET}")
                 prompt = str(questions[0]["prompt"] or "").strip()
                 if self._flat_text(prompt) not in instr_flat:
                     for line in wrap_text(prompt, width=width):
@@ -374,7 +374,7 @@ class ReadingPractice:
                 block_options = ([{"label": f"{k}. {v}"} for k, v in group_options]
                                  if group_options else displays[0])
                 if block_options and not self._options_reflected(block_options, instr_flat):
-                    print("选项:")
+                    print("Options:")
                     for line in self._option_lines(block_options, width):
                         print(line)
                 continue
@@ -390,14 +390,14 @@ class ReadingPractice:
                                 and not self._options_reflected(q_options, instr_flat))
                 if not show_prompt and not show_options:
                     continue
-                print(f"\n{C_TITLE}第 {q['display_number']} 题{C_RESET}")
+                print(f"\n{C_TITLE}Q {q['display_number']}{C_RESET}")
                 if show_prompt:
                     for line in wrap_text(prompt, width=width):
                         print(line)
                     if q["kind"] == "diagram_completion":
-                        print(f"{C_DIM}（图示题，请对照原文示意图）{C_RESET}")
+                        print(f"{C_DIM}(diagram question: refer to the diagram){C_RESET}")
                 if show_options:
-                    print("选项:")
+                    print("Options:")
                     for line in self._option_lines(q_options, width):
                         print(line)
         print("\n" + "-" * 60)
@@ -476,7 +476,7 @@ class ReadingPractice:
         quit_session = False
         index = 0
 
-        print(f"\n{C_HEAD}开始作答（q 退出，直接回车跳过）{C_RESET}")
+        print(f"\n{C_HEAD}Start (q=quit, Enter=skip){C_RESET}")
         for group, questions in plan:
             if quit_session:
                 break
@@ -486,8 +486,8 @@ class ReadingPractice:
                 index += len(questions)
                 try:
                     raw = input(
-                        f"{C_HEAD}[{span}] 选择 {len(questions)} 个字母 "
-                        f"(空格分隔, 回车跳过, q 退出): {C_RESET}"
+                        f"{C_HEAD}[{span}] choose {len(questions)} letters "
+                        f"(space separated, Enter=skip, q=quit): {C_RESET}"
                     )
                 except EOFError:
                     quit_session = True
@@ -498,7 +498,7 @@ class ReadingPractice:
                     break
                 letters = [x.upper() for x in re.findall(r"[A-Za-z]+", answer)]
                 if not letters:
-                    print(f"{C_DIM}  已跳过（不计分）{C_RESET}")
+                    print(f"{C_DIM}  Skipped (not scored){C_RESET}")
                     continue
                 picked = {norm_answer(x) for x in letters}
                 expected_all = []
@@ -531,18 +531,18 @@ class ReadingPractice:
                         "answer": " ".join(letters),
                         "answers": expected_all,
                     })
-                    print(f"{C_ERR}  错误，正确答案: {' / '.join(expected_all)}{C_RESET}")
+                    print(f"{C_ERR}  Wrong. Answer: {' / '.join(expected_all)}{C_RESET}")
                 elif graded:
-                    print(f"{C_OK}  正确{C_RESET}")
+                    print(f"{C_OK}  Correct{C_RESET}")
                 else:
-                    print(f"{C_NOTE}  本题缺少标准答案，跳过判分{C_RESET}")
+                    print(f"{C_NOTE}  No standard answer; skipped{C_RESET}")
                 self.conn.commit()
                 continue
 
             for q in questions:
                 index += 1
                 try:
-                    raw = input(f"{C_HEAD}[{index}/{total}] 第 {q['display_number']} 题 > {C_RESET}")
+                    raw = input(f"{C_HEAD}[{index}/{total}] Q {q['display_number']} > {C_RESET}")
                 except EOFError:
                     quit_session = True
                     break
@@ -551,13 +551,13 @@ class ReadingPractice:
                     quit_session = True
                     break
                 if not answer:
-                    print(f"{C_DIM}  已跳过（不计分）{C_RESET}")
+                    print(f"{C_DIM}  Skipped (not scored){C_RESET}")
                     continue
 
                 answer = self._canonical(answer, q["kind"])
                 answers = json.loads(q["answers_json"] or "[]")
                 if not answers:
-                    print(f"{C_NOTE}  本题缺少标准答案，跳过判分{C_RESET}")
+                    print(f"{C_NOTE}  No standard answer; skipped{C_RESET}")
                     continue
                 answered += 1
                 ok = self._is_correct(answer, answers)
@@ -570,7 +570,7 @@ class ReadingPractice:
                 if ok:
                     correct += 1
                     self.conn.execute("DELETE FROM reading_wrong WHERE question_id = ?", (q["id"],))
-                    print(f"{C_OK}  正确{C_RESET}")
+                    print(f"{C_OK}  Correct{C_RESET}")
                 else:
                     wrong_items.append({
                         "num": q["display_number"],
@@ -579,7 +579,7 @@ class ReadingPractice:
                         "answers": answers,
                     })
                     self._record_wrong(q, answer)
-                    print(f"{C_ERR}  错误，正确答案: {' / '.join(answers)}{C_RESET}")
+                    print(f"{C_ERR}  Wrong. Answer: {' / '.join(answers)}{C_RESET}")
                 self.conn.commit()
 
         finished = datetime.now().isoformat(timespec="seconds")
@@ -594,22 +594,22 @@ class ReadingPractice:
 
         print("\n" + "=" * 60)
         if answered:
-            print(f"本次成绩: {correct}/{answered}  正确率 {score * 100:.0f}%")
+            print(f"Score: {correct}/{answered}  accuracy {score * 100:.0f}%")
         else:
-            print("本次没有作答")
+            print("No answers this time")
         if wrong_items:
-            print(f"\n错题回顾（{len(wrong_items)} 题）:")
+            print(f"\nWrong review ({len(wrong_items)}):")
             for item in wrong_items:
-                print(f"\n  第 {item['num']} 题:")
+                print(f"\n  Q {item['num']}:")
                 for line in wrap_text(item["prompt"], width=WIDTH, indent="    "):
                     print(line)
-                print(f"    你的答案: {item['answer'] or '(空)'}    "
-                      f"正确答案: {' / '.join(item['answers'])}")
-            print(f"\n{C_NOTE}这些题已加入错题本，可从“错题重练”再次练习{C_RESET}")
+                print(f"    Your answer: {item['answer'] or '(empty)'}    "
+                      f"Answer: {' / '.join(item['answers'])}")
+            print(f"\n{C_NOTE}Added to the wrong-question list; retry via Wrong-question retry{C_RESET}")
         else:
-            print("全部答对！")
+            print("All correct!")
         print("=" * 60)
-        input("回车返回...")
+        input("Press Enter to return...")
 
     @staticmethod
     def _option_lines(options, width):
@@ -668,22 +668,22 @@ class ReadingPractice:
             """
         ).fetchall()
         if not rows:
-            print("\n错题本是空的")
+            print("\nWrong-question list is empty")
             return
         while True:
             print("\n" + "=" * 60)
-            print(f"错题本（{len(rows)} 篇）")
+            print(f"Wrong questions ({len(rows)} passages)")
             print("=" * 60)
             for i, r in enumerate(rows, start=1):
                 title = r["title"] if len(r["title"]) <= 42 else r["title"][:40] + "…"
-                print(f"{i:>3}. [{r['category']}] {title}  ({r['n']}道, 累计错{r['times']}次)")
+                print(f"{i:>3}. [{r['category']}] {title}  ({r['n']}q, {r['times']} wrongs)")
             print("-" * 60)
-            print("输入编号重练该篇错题 | 0 返回")
+            print("Enter number to retry that passage | 0 back")
             choice = input(">>> ").strip()
             if choice == "0":
                 return
             if not choice.isdigit():
-                print("无效输入")
+                print("Invalid input")
                 continue
             idx = int(choice) - 1
             if 0 <= idx < len(rows):
@@ -692,7 +692,7 @@ class ReadingPractice:
                     "SELECT question_id FROM reading_wrong WHERE passage_id = ?", (pid,))}
                 self._practice_passage(pid, ids)
                 return
-            print("编号超出范围")
+            print("Number out of range")
 
     def _show_stats(self):
         row = self.conn.execute(
@@ -700,10 +700,10 @@ class ReadingPractice:
             "COALESCE(SUM(total), 0) AS t, COALESCE(AVG(score), 0) AS avg FROM reading_attempt"
         ).fetchone()
         print("\n" + "=" * 60)
-        print("阅读练习记录")
+        print("Reading practice records")
         print("=" * 60)
-        print(f"累计完成 {row['n']} 套 | 答题 {row['t']} 道 | 正确 {row['c']} 道 | "
-              f"平均正确率 {row['avg'] * 100:.0f}%")
+        print(f"Attempts {row['n']} | Answers {row['t']} | Correct {row['c']} | "
+              f"Avg accuracy {row['avg'] * 100:.0f}%")
         recent = self.conn.execute(
             """
             SELECT a.*, p.title FROM reading_attempt a
@@ -712,7 +712,7 @@ class ReadingPractice:
             """
         ).fetchall()
         if recent:
-            print("\n最近练习:")
+            print("\nRecent:")
             for r in recent:
                 title = r["title"] if len(r["title"]) <= 36 else r["title"][:34] + "…"
                 when = (r["finished_at"] or r["started_at"] or "")[:16].replace("T", " ")
@@ -727,13 +727,13 @@ class ReadingPractice:
             """
         ).fetchall()
         if top:
-            print("\n最常错的题:")
+            print("\nMost wrong:")
             for r in top:
                 prompt = r["prompt"] if len(r["prompt"]) <= 60 else r["prompt"][:58] + "…"
                 print(f"  ×{r['wrong_count']}  {prompt}  ({r['title'][:24]})")
         else:
-            print("\n错题本是空的")
-        input("\n回车返回...")
+            print("\nWrong-question list is empty")
+        input("\nPress Enter to return...")
 
 
 class ExamSession:
@@ -800,7 +800,7 @@ class ExamSession:
         block["expected"] = answers
         if not answers:
             block["state"] = "skip"
-            return "本题缺少标准答案，已跳过"
+            return "No standard answer; skipped"
         self.answered += 1
         ok = self.p._is_correct(answer, answers)
         self._insert_answer(question, answer, ok)
@@ -808,7 +808,7 @@ class ExamSession:
             self.correct += 1
             self._erase_wrong(question)
             block["state"] = "ok"
-            return "正确"
+            return "Correct"
         block["state"] = "bad"
         self.wrong_items.append({
             "num": question["display_number"],
@@ -817,7 +817,7 @@ class ExamSession:
             "answers": answers,
         })
         self.p._record_wrong(question, answer)
-        return f"错误，正确答案: {' / '.join(answers)}"
+        return f"Wrong. Answer: {' / '.join(answers)}"
 
     def _submit_multi(self, block, text):
         letters = [x.upper() for x in re.findall(r"[A-Za-z]+", text)]
@@ -844,10 +844,10 @@ class ExamSession:
         block["expected"] = expected_all
         if not graded:
             block["state"] = "skip"
-            return "本题缺少标准答案，已跳过"
+            return "No standard answer; skipped"
         if not block_wrong:
             block["state"] = "ok"
-            return "正确"
+            return "Correct"
         block["state"] = "bad"
         self.wrong_items.append({
             "num": (f"{block['questions'][0]['display_number']}-"
@@ -856,14 +856,14 @@ class ExamSession:
             "answer": " ".join(letters),
             "answers": expected_all,
         })
-        return f"错误，正确答案: {' / '.join(expected_all)}"
+        return f"Wrong. Answer: {' / '.join(expected_all)}"
 
     def skip(self):
         if self.finished:
             return ""
         self.blocks[self.current]["state"] = "skip"
         self._advance()
-        return "已跳过（不计分）"
+        return "Skipped (not scored)"
 
     def _advance(self):
         self.current += 1
@@ -893,22 +893,22 @@ class ExamSession:
     def report(self):
         print("\n" + "=" * 60)
         if self.answered:
-            print(f"本次成绩: {self.correct}/{self.answered}  正确率 {self.score * 100:.0f}%")
+            print(f"Score: {self.correct}/{self.answered}  accuracy {self.score * 100:.0f}%")
         else:
-            print("本次没有作答")
+            print("No answers this time")
         if self.wrong_items:
-            print(f"\n错题回顾（{len(self.wrong_items)} 题）:")
+            print(f"\nWrong review ({len(self.wrong_items)}):")
             for item in self.wrong_items:
-                print(f"\n  第 {item['num']} 题:")
+                print(f"\n  Q {item['num']}:")
                 for line in wrap_text(item["prompt"], width=WIDTH, indent="    "):
                     print(line)
-                print(f"    你的答案: {item['answer'] or '(空)'}    "
-                      f"正确答案: {' / '.join(item['answers'])}")
-            print(f"\n{C_NOTE}这些题已加入错题本，可从“错题重练”再次练习{C_RESET}")
+                print(f"    Your answer: {item['answer'] or '(empty)'}    "
+                      f"Answer: {' / '.join(item['answers'])}")
+            print(f"\n{C_NOTE}Added to the wrong-question list; retry via Wrong-question retry{C_RESET}")
         elif self.answered:
-            print("全部答对！")
+            print("All correct!")
         print("=" * 60)
-        input("回车返回...")
+        input("Press Enter to return...")
 
 
 def main():

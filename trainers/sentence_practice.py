@@ -51,9 +51,9 @@ _IRREGULAR_STEMS = {
 
 class SentencePractice:
     MODES = {
-        "fill": "句子填空",
-        "listening": "句子听力",
-        "translate": "中译英",
+        "fill": "Fill in the blank",
+        "listening": "Listening",
+        "translate": "Chinese -> English",
     }
 
     def __init__(self, app):
@@ -252,14 +252,14 @@ class SentencePractice:
 
     @staticmethod
     def _sense_header(item, show_sense=True):
-        parts = ["义项 %s" % (item.get("sense_key") or "1")]
+        parts = ["Sense %s" % (item.get("sense_key") or "1")]
         if show_sense:
             text = str(item.get("sense_text") or "").strip()
             if text:
                 parts.append(text)
         hits = int(item.get("ielts_hits") or 0)
         if hits:
-            parts.append("雅思真题出现 %s 次" % hits)
+            parts.append("IELTS hits %s" % hits)
         return " · ".join(parts)
 
     @classmethod
@@ -330,7 +330,7 @@ class SentencePractice:
             if match:
                 pos, meaning = match.group(1), match.group(2)
             else:
-                pos, meaning = "其他", text
+                pos, meaning = "other", text
             example_groups.setdefault(pos, [])
             if meaning not in example_groups[pos]:
                 example_groups[pos].append(meaning)
@@ -365,7 +365,7 @@ class SentencePractice:
         current_text = str(item.get("sense_text") or "").strip()
         match = re.match(r"^([A-Za-z]+\.)\s*(.+)$", current_text)
         current_pos, current_meaning = (
-            (match.group(1), match.group(2)) if match else ("其他", current_text)
+            (match.group(1), match.group(2)) if match else ("other", current_text)
         )
         lines = []
         marked = False
@@ -378,13 +378,13 @@ class SentencePractice:
                     label = "\033[1;33m%s\033[0m" % meaning
                     marked = True
                 labels.append(label)
-            if pos == "其他":
+            if pos == "other":
                 lines.append(" / ".join(labels))
             else:
                 lines.append("%s %s" % (pos, " / ".join(labels)))
         for index, line in enumerate(lines):
             if index == 0:
-                print("词义：%s" % line)
+                print("Meaning: %s" % line)
             else:
                 print("      %s" % line)
 
@@ -465,12 +465,12 @@ class SentencePractice:
         return answer
 
     def _run_fill(self, items):
-        print("\n句子填空：根据句意回忆目标单词，输入 q 返回。")
+        print("\nFill in the blank: recall the target word. q = back.")
         for index, item in enumerate(items, 1):
             sentence = item["english"]
             target_form = self._target_form(item["vocabulary"], sentence)
             if not target_form:
-                print("[跳过] %s：句子中没有匹配到目标词。" % item["vocabulary"])
+                print("[Skip] %s: target word not found in the sentence." % item["vocabulary"])
                 continue
             blanked = re.sub(
                 r"(?<![A-Za-z])" + re.escape(target_form) + r"(?![A-Za-z])",
@@ -481,22 +481,22 @@ class SentencePractice:
             self._print_senses(item, highlight_current=True)
             print(blanked)
             started = time.monotonic()
-            answer = self._answer_prompt("填写目标单词: ")
+            answer = self._answer_prompt("Target word: ")
             if answer is None:
                 break
             accepted = {self._normalise(target_form), self._normalise(item["vocabulary"])}
             correct = self._normalise(answer) in accepted
             self._log(item, "fill", correct, started)
             if correct:
-                print("✓ 正确")
+                print("✓ Correct")
             else:
-                print("✗ 正确答案：%s" % target_form)
-            print("完整句子：%s" % self._highlight_target(sentence, item["vocabulary"]))
-            print("翻译：%s" % item["chinese"])
+                print("✗ Answer: %s" % target_form)
+            print("Full sentence: %s" % self._highlight_target(sentence, item["vocabulary"]))
+            print("Translation: %s" % item["chinese"])
             try:
                 self.app.speak_sync(sentence)
             except Exception as exc:
-                print("播放失败：%s" % exc)
+                print("Playback failed: %s" % exc)
 
     def _distractors(self, target, count=3):
         with closing(sqlite3.connect(self.db_path)) as conn:
@@ -509,34 +509,34 @@ class SentencePractice:
         return [row[0] for row in rows]
 
     def _run_listening(self, items):
-        print("\n句子听力：听完句子，选择其中使用的目标词。输入 q 返回。")
+        print("\nListening: listen and choose the target word used. q = back.")
         for index, item in enumerate(items, 1):
             options = [item["vocabulary"]] + self._distractors(item)
             options = list(dict.fromkeys(options))
             random.shuffle(options)
             if len(options) < 2:
-                print("学习列表单词太少，无法生成听力选项。")
+                print("Too few words in the study list to build listening options.")
                 return
             print("\n[%s/%s]" % (index, len(items)))
-            print("请听句子，选择听到的目标词：")
+            print("Listen and choose the target word:")
             for number, option in enumerate(options, 1):
                 print("  %s. %s" % (number, option))
             try:
                 self.app.speak_sync(item["english"])
             except Exception as exc:
-                print("播放失败：%s" % exc)
+                print("Playback failed: %s" % exc)
             started = time.monotonic()
             answer = None
             while True:
                 answer = self._answer_prompt(
-                    "你的选择 (输入编号或单词，9=再次播放): "
+                    "Choice (number or word, 9=replay): "
                 )
                 if answer is None or answer != "9":
                     break
                 try:
                     self.app.speak_sync(item["english"])
                 except Exception as exc:
-                    print("播放失败：%s" % exc)
+                    print("Playback failed: %s" % exc)
             if answer is None:
                 break
             selected = None
@@ -547,31 +547,31 @@ class SentencePractice:
             correct = bool(selected and selected.lower() == item["vocabulary"].lower())
             self._log(item, "listening", correct, started)
             if correct:
-                print("✓ 正确")
+                print("✓ Correct")
             else:
-                print("✗ 目标词：%s" % item["vocabulary"])
-            print("原句：%s" % self._highlight_target(
+                print("✗ Target word: %s" % item["vocabulary"])
+            print("Sentence: %s" % self._highlight_target(
                 item["english"], item["vocabulary"]))
-            print("翻译：%s" % item["chinese"])
+            print("Translation: %s" % item["chinese"])
             print()
             print(self._sense_header(item, show_sense=False))
             self._print_senses(item, highlight_current=True)
 
     def _run_translate(self, items):
-        print("\n中译英：根据中文翻译写出完整英文句子。输入 q 返回。")
+        print("\nChinese -> English: write the full English sentence. q = back.")
         for index, item in enumerate(items, 1):
             print("\n[%s/%s]" % (index, len(items)))
             self._print_senses(item, highlight_current=True)
             print(item["chinese"])
             started = time.monotonic()
-            answer = self._answer_prompt("英文句子: ")
+            answer = self._answer_prompt("English sentence: ")
             if answer is None:
                 break
             reference = item["english"]
             exact = self._normalise(answer) == self._normalise(reference)
             if exact:
                 correct = True
-                print("✓ 完全匹配")
+                print("✓ Exact match")
             else:
                 target_words = _TRANSLATE_WORD_RE.findall(
                     str(item.get("vocabulary") or "").lower()
@@ -581,19 +581,19 @@ class SentencePractice:
                 )
                 correct = target_ok
                 if target_ok:
-                    print("✓ 目标词正确：%s" % item["vocabulary"])
+                    print("✓ Target word correct: %s" % item["vocabulary"])
                 else:
-                    print("✗ 目标词未写出：%s" % item["vocabulary"])
-            print("参考答案：%s" % self._highlight_target(
+                    print("✗ Target word missing: %s" % item["vocabulary"])
+            print("Reference: %s" % self._highlight_target(
                 reference, item["vocabulary"]))
-            print("目标词：%s" % item["vocabulary"])
+            print("Target word: %s" % item["vocabulary"])
             self._print_senses(item, highlight_current=True)
             self._log(item, "translate", correct, started)
             if not correct:
-                print("✗ 已记为错误")
+                print("✗ Recorded as wrong")
             if not exact:
                 hint = input(
-                    "回车继续 / a=查看语法时态提示（不影响判定）: "
+                    "Enter=continue / a=grammar hint (no effect on score): "
                 ).strip().lower()
                 if hint == "a":
                     self._show_ai_hint(item, reference, answer)
@@ -645,27 +645,27 @@ class SentencePractice:
 
     def _show_ai_hint(self, item, reference, answer):
         """Show grammar/tense feedback only; correctness is already decided."""
-        print("AI 语法提示中……")
+        print("Getting AI grammar hint...")
         try:
             grade = self._get_grader().grade(
                 item["chinese"], reference, answer, item["vocabulary"]
             )
         except AIClientError as exc:
-            print("AI 提示不可用：%s" % exc)
+            print("AI hint unavailable: %s" % exc)
             return
-        print("语法提示（不影响判定）%s" % (
-            "（缓存）" if grade.get("cached") else ""
+        print("Grammar hint (no effect on score) %s" % (
+            "(cached)" if grade.get("cached") else ""
         ))
-        print("时态：%s | 语法：%s" % (
-            "通过" if grade["tense_ok"] else "不通过",
-            "通过" if grade["grammar_ok"] else "不通过",
+        print("Tense: %s | Grammar: %s" % (
+            "OK" if grade["tense_ok"] else "Fail",
+            "OK" if grade["grammar_ok"] else "Fail",
         ))
         if grade.get("issues"):
-            print("具体问题：")
+            print("Issues:")
             for issue in grade.get("issues", []):
                 print(" - %s" % issue)
         if grade["tense_ok"] and grade["grammar_ok"]:
-            print("时态和语法未发现明显问题。")
+            print("No obvious tense or grammar issues.")
 
     def _load_due_context(self, limit=15):
         """Return due word/mode contexts; one state per word and practice mode."""
@@ -692,17 +692,17 @@ class SentencePractice:
         """Practice due contexts without creating or modifying FSRS cards."""
         items = self._load_due_context(limit=15)
         if not items:
-            print("\n目前没有到期的语境复习。完成句子训练后，系统会自动安排下一次复习。")
+            print("\nNo due context reviews. After sentence practice, the next review is scheduled automatically.")
             return
         runners = {
             "fill": self._run_fill,
             "listening": self._run_listening,
             "translate": self._run_translate,
         }
-        print("\n智能语境复习：共 %s 项（按到期时间和薄弱程度排序）。" % len(items))
+        print("\nSmart context review: %s items (sorted by due time and weakness)." % len(items))
         for item in items:
             mode = item["mode"]
-            print("\n--- %s | 连续答对 %s 次 ---" %
+            print("\n--- %s | streak %s ---" %
                   (self.MODES.get(mode, mode), item["streak"]))
             runner = runners.get(mode)
             if runner:
@@ -714,7 +714,7 @@ class SentencePractice:
 
     def show_stats(self):
         print("\n" + "=" * 56)
-        print("句子训练统计")
+        print("Sentence practice stats")
         print("=" * 56)
         with closing(self._connect()) as conn:
             rows = conn.execute("""
@@ -729,14 +729,14 @@ class SentencePractice:
                 FROM sentence_practice_log
             """).fetchone()
         if not total[0]:
-            print("还没有句子训练记录。")
+            print("No sentence practice records yet.")
             return
-        print("总练习：%s 次 | 正确：%s | 正确率：%.1f%%" %
+        print("Total: %s | Correct: %s | Accuracy: %.1f%%" %
               (total[0], total[1], total[1] * 100 / total[0]))
         for row in rows:
             label = self.MODES.get(row["mode"], row["mode"])
             accuracy = row["correct"] * 100 / row["total"] if row["total"] else 0
-            print("%s：%s 次，正确率 %.1f%%，平均 %.1f 秒" %
+            print("%s: %s attempts, %.1f%% accuracy, %.1f s avg" %
                   (label, row["total"], accuracy, (row["avg_ms"] or 0) / 1000))
         print("=" * 56)
 
@@ -777,35 +777,35 @@ class SentencePractice:
             return True
 
     def manage_skips(self):
-        print("\n免练单词：设为免练后，句子训练不再抽到这些词。")
+        print("\nSkipped words: these words are not picked in sentence practice.")
         while True:
             words = self.skipped_words()
-            print("当前免练：%s" % ("、".join(words) if words else "无"))
-            value = input("输入单词切换免练状态（0 返回）: ").strip()
+            print("Skipped: %s" % (", ".join(words) if words else "none"))
+            value = input("Word to toggle skip (0=back): ").strip()
             if not value or value == "0":
                 return
             result = self.toggle_skip(value)
             if result is None:
-                print("学习列表里没有这个单词。")
+                print("Word not in the study list.")
             elif result:
-                print("已设为免练：%s" % value)
+                print("Skipped: %s" % value)
             else:
-                print("已取消免练：%s" % value)
+                print("Unskipped: %s" % value)
 
     def run(self):
         while True:
             print("\n" + "=" * 56)
-            print("句子训练")
+            print("Sentence practice")
             print("=" * 56)
-            print("5.1 句子填空（根据语境回忆单词）")
-            print("5.2 句子听力（听句子选目标词）")
-            print("5.3 中译英（主动写出完整句子）")
-            print("5.4 训练统计")
-            print("5.5 智能语境复习（到期 + 薄弱项）")
-            print("5.6 四维能力仪表盘")
-            print("5.7 设置免练单词")
-            print("0. 返回")
-            choice = input("请选择 (0/5.1-5.7): ").strip()
+            print("5.1 Fill in the blank")
+            print("5.2 Listening (choose the target word)")
+            print("5.3 Chinese -> English (write the full sentence)")
+            print("5.4 Stats")
+            print("5.5 Smart context review (due + weak)")
+            print("5.6 Progress dashboard")
+            print("5.7 Skipped words")
+            print("0. Back")
+            choice = input("Select (0/5.1-5.7): ").strip()
             if choice == "0":
                 return
             if choice in {"5.4", "4"}:
@@ -828,13 +828,13 @@ class SentencePractice:
                      "3": ("translate", self._run_translate)}
             selected = modes.get(choice)
             if not selected:
-                print("无效选择")
+                print("Invalid choice")
                 continue
             mode, runner = selected
-            print("\n选择例句难度：")
-            print("1. 初级简单句")
-            print("2. IELTS 难度句")
-            level_choice = input("请选择 (1-2，其他返回): ").strip()
+            print("\nChoose sentence level:")
+            print("1. Simple")
+            print("2. IELTS")
+            level_choice = input("Select (1-2, other=back): ").strip()
             level = {"1": "simple", "2": "ielts"}.get(level_choice)
             if not level:
                 continue
@@ -842,15 +842,16 @@ class SentencePractice:
             try:
                 items = self._load_examples(level, count)
             except sqlite3.Error as exc:
-                print("读取例句失败：%s" % exc)
-                print("请先运行 python sentence_examples.py --limit 20 生成例句。")
+                print("Failed to load examples: %s" % exc)
+                print("Run python sentence_examples.py --limit 20 to generate examples.")
                 continue
             if not items:
-                print("当前难度还没有可练习的例句。")
-                print("先运行：python sentence_examples.py --limit 20")
+                print("No examples available for this level.")
+                print("Run: python sentence_examples.py --limit 20")
                 continue
-            print("本轮抽取 %s 个单词，共 %s 句（多义词会列出每个常考义项的句子）。" %
+            print("Picked %s words, %s sentences (multi-sense words list each common sense)." %
                   (len({item["voc_id"] for item in items}), len(items)))
-            print("抽词按熟悉度加权：越不熟、遗忘越多、真题越高频的词越优先。")
-            print("练习结果单独统计，不改变 FSRS 复习计划。")
+            print("Words are weighted by familiarity: less familiar, more forgotten, "
+                  "higher IELTS frequency come first.")
+            print("Practice is logged separately and does not change the FSRS schedule.")
             runner(items)
