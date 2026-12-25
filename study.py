@@ -2788,57 +2788,8 @@ class WordStudyApp:
 
         return ('ok', path) if path else ('cancel', '')
 
-    def _overwrite_local_entries(self, words: List[Dict]) -> int:
-        """用导入的英文拼写和中文释义覆盖本地词库，并同步学习列表/错题本的快照
-
-        返回被覆盖的单词数量。
-        """
-        vocab_rows = []
-        study_rows = []
-        wrong_rows = []
-        for word in words:
-            imported_word = word.get('imported_word')
-            imported_meaning = word.get('imported_meaning')
-            if not imported_word and not imported_meaning:
-                continue
-            vocab = imported_word or word['vocabulary']
-            meaning = imported_meaning or (word.get('interpretation') or '')
-            if vocab == word['vocabulary'] and meaning == (word.get('interpretation') or ''):
-                continue
-            vocab_rows.append((vocab, meaning, word['vc_id']))
-            study_rows.append((vocab, word['vc_id']))
-            wrong_rows.append((vocab, meaning, word['vc_id']))
-
-        if not vocab_rows:
-            return 0
-
-        conn = sqlite3.connect(self.db_path)
-        try:
-            conn.executemany(
-                'UPDATE VOC_TB SET vc_vocabulary = ?, vc_interpretation = ? WHERE vc_id = ?',
-                vocab_rows,
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-        conn = sqlite3.connect(self.study_db_path)
-        try:
-            conn.executemany(
-                'UPDATE study_list SET vocabulary = ? WHERE voc_id = ?', study_rows
-            )
-            conn.executemany(
-                'UPDATE wrong_words SET vocabulary = ?, interpretation = ? WHERE voc_id = ?',
-                wrong_rows,
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-        return len(vocab_rows)
-
     def import_words_from_pdf(self):
-        """从PDF词表导入单词到学习列表"""
+        """从PDF词表提取单词，直接从本地词库取值加入学习列表（不覆盖本地词义）"""
         print("\n" + "="*60)
         print("Import words from PDF")
         print("="*60)
@@ -2889,32 +2840,8 @@ class WordStudyApp:
         print(f"Found {len(entries)} words, matching vocabulary...")
         matched, missing = self._lookup_words_exact([e['word'] for e in entries])
 
-        entry_by_key = {e['word'].lower(): e for e in entries}
-        for word in matched:
-            entry = entry_by_key.get(word['vocabulary'].lower())
-            if entry:
-                word['imported_word'] = entry['word']
-                word['imported_meaning'] = entry['meaning']
-
-        # 词库里没有的单词直接新增入库，不再丢弃
-        new_words = []
-        if missing:
-            missing_entries = [
-                entry_by_key[word.lower()] for word in missing
-                if word.lower() in entry_by_key
-            ]
-            try:
-                new_words = self._insert_missing_words(missing_entries)
-            except Exception as e:
-                print(f"Failed to add to vocabulary: {e}")
-
-        added_keys = {w['vocabulary'].lower() for w in new_words}
-        still_missing = [w for w in missing if w.lower() not in added_keys]
-
-        # 按PDF中的顺序合并，保持导入时的词表顺序
+        # 按PDF中的顺序保留本地词库已有的单词，词库没有的直接跳过
         word_by_key = {w['vocabulary'].lower(): w for w in matched}
-        for word in new_words:
-            word_by_key.setdefault(word['vocabulary'].lower(), word)
         words = []
         seen_keys = set()
         for entry in entries:
@@ -2922,67 +2849,38 @@ class WordStudyApp:
             if key in seen_keys:
                 continue
             word = word_by_key.get(key)
-            if word is not None:
-                seen_keys.add(key)
-                words.append(word)
+            if word is None:
+                continue
+            seen_keys.add(key)
+            words.append(word)
 
         print("\n" + "="*60)
-        print(f"In vocabulary: {len(matched)} | Added: {len(new_words)} | "
+        print(f"In vocabulary: {len(matched)} | Not in vocabulary: {len(missing)} | "
               f"Addable to study list: {len(words)}")
         print("="*60)
         for i, word in enumerate(words, 1):
-            display_word = word.get('imported_word') or word['vocabulary']
-            meaning = (word.get('imported_meaning') or word['interpretation'] or '')
-            print(f"{i:2d}. {display_word}")
-            print(format_meaning(meaning, first_prefix="    ", cont_prefix="    "))
+            print(f"{i:2d}. {word['vocabulary']}")
+            print(format_meaning(word['interpretation'] or '',
+                                 first_prefix="    ", cont_prefix="    "))
 
-        overwrite_count = sum(
-            1 for w in words
-            if (w.get('imported_word') and w['imported_word'] != w['vocabulary'])
-            or (w.get('imported_meaning')
-                and w['imported_meaning'] != (w.get('interpretation') or ''))
-        )
-        blank_meaning = [
-            w['vocabulary'] for w in new_words
-            if not (w.get('interpretation') or '').strip()
-        ]
-
-        if still_missing:
-            print(f"\n{len(still_missing)} words failed to add and are not in the study list:")
-            print("   " + ", ".join(still_missing))
-        if blank_meaning:
-            print(f"\n{len(blank_meaning)} new words have no Chinese meaning (will show empty):")
-            print("   " + ", ".join(blank_meaning))
+        if missing:
+            print(f"\n{len(missing)} words are not in the local vocabulary "
+                  "and will be skipped:")
+            print("   " + ", ".join(missing))
 
         if not words:
             print("\nNo words to add")
             return
 
-        prompt = f"\nAdd {len(words)} words to the study list"
-        if new_words:
-            prompt += f", create {len(new_words)} new vocabulary entries"
-        if overwrite_count:
-            prompt += f", overwrite {overwrite_count} existing vocabulary entries"
-        confirm = input(prompt + "? (y/n): ").strip().lower()
+        confirm = input(
+            f"\nAdd {len(words)} words to the study list as today's new words? (y/n): "
+        ).strip().lower()
         if confirm != 'y':
-            if new_words:
-                print(f"The {len(new_words)} words already added to vocabulary are kept; "
-                      "you can find them later via 9.1")
             print("Import cancelled")
             return
 
-        updated = self._overwrite_local_entries(words)
-        for word in words:
-            if word.get('imported_word'):
-                word['vocabulary'] = word['imported_word']
-            if word.get('imported_meaning'):
-                word['interpretation'] = word['imported_meaning']
         added = self.add_to_study_list(words)
         skipped = len(words) - added
-        if new_words:
-            print(f"Added {len(new_words)} new vocabulary entries")
-        if updated:
-            print(f"Overwrote {updated} vocabulary entries with imported content")
         print(f"\nAdded {added} words to the study list")
         if skipped:
             print(f"{skipped} words were already in the study list, skipped")

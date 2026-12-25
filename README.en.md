@@ -80,7 +80,7 @@ Missed words are collected automatically. Browse today's or all mistakes, or dri
 ### Search & import
 - Precise search: exact match first, then prefix matches, instead of dumping every word that contains the query
 - Multi-select and add (`1,3,5`) to the study list in one go
-- **PDF word lists**: parse English words and Chinese meanings straight from a PDF, overwrite the local entries and add them to your study list; page numbers, phonetics and headers/footers are skipped
+- **PDF word lists**: extract the English words from a PDF, match them against the local vocabulary only, and add the local entries to your study list as today's new words without overwriting local meanings; words not in the local vocabulary are skipped. Page numbers, phonetics and headers/footers are skipped
 
 ### Progress & settings
 The main menu shows the number of words in your list, how many are due, how many new words remain, today's mandatory imports, and the session mix (new words + due reviews + supplementary reviews). Free-practice size, target retention and TTS speed live under **9. 其他设置** and are stored in `user_config.json`.
@@ -196,7 +196,7 @@ Make sure the clone is complete (about 15 MB), or regenerate it with `python reb
 Not supported. The app relies on Windows console APIs (`ctypes` + `winmm`) for centred layout, mouse word lookup and audio playback.
 
 **How do I add more word books?**
-Put the lists as JSON under `data/wordlists/` and extend `rebuild_vocab_db.py`, or use **9.1 → 2 Import from PDF** to add words on the fly (words missing from the local vocabulary DB are inserted automatically).
+Put the lists as JSON under `data/wordlists/` and extend `rebuild_vocab_db.py`. **9.1 → 2 Import from PDF** only adds words that already exist in the local vocabulary DB as today's new words; missing words are skipped and listed.
 
 ## Tests
 
