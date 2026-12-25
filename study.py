@@ -684,77 +684,52 @@ class WordStudyApp:
         return added
 
     def _sync_learned_words_md(self, voc_ids: List[str]):
-        """把新加入学习列表的词写入 learned_words.md，倒序排列，最新导入的排最上面"""
+        """把新加入学习列表的词写入 learned_words/YYYY-MM-DD.md，倒序，最新导入的排最上面"""
         words = self.enrich_words([(voc_id, '') for voc_id in voc_ids])
         if not words:
             return
-        path = 'learned_words.md'
+        folder = 'learned_words'
+        today = datetime.now().strftime('%Y-%m-%d')
+        path = os.path.join(folder, f'{today}.md')
         try:
-            text = ''
+            # 已记录过的词（跨天也不重复写）直接跳过
+            known = set()
+            if os.path.isdir(folder):
+                for name in os.listdir(folder):
+                    if not name.endswith('.md'):
+                        continue
+                    with open(os.path.join(folder, name), encoding='utf-8') as f:
+                        known.update(w.lower() for w in
+                                     re.findall(r'^- \*\*(.+?)\*\*', f.read(), re.M))
+
+            bullets = []
+            for word in words:
+                name = (word.get('vocabulary') or '').strip()
+                if not name or name.lower() in known:
+                    continue
+                known.add(name.lower())
+                head = f"- **{name}**"
+                phonetic = (word.get('phonetic_us') or '').strip()
+                if phonetic:
+                    head += f" {phonetic}"
+                meaning = ' '.join((word.get('interpretation') or '').split())
+                bullets.append(f"{head} — {meaning}" if meaning else head)
+            if not bullets:
+                return
+
+            body = []
             if os.path.exists(path):
                 with open(path, encoding='utf-8') as f:
-                    text = f.read()
-        except OSError as e:
-            print(f"learned_words.md not updated: {e}")
-            return
+                    body = [line for line in f.read().splitlines()
+                            if line.startswith('- **')]
+            body = bullets[::-1] + body
 
-        known = {w.lower() for w in re.findall(r'^- \*\*(.+?)\*\*', text, re.M)}
-        bullets = []
-        for word in words:
-            name = (word.get('vocabulary') or '').strip()
-            if not name or name.lower() in known:
-                continue
-            known.add(name.lower())
-            head = f"- **{name}**"
-            phonetic = (word.get('phonetic_us') or '').strip()
-            if phonetic:
-                head += f" {phonetic}"
-            meaning = ' '.join((word.get('interpretation') or '').split())
-            bullets.append(f"{head} — {meaning}" if meaning else head)
-        if not bullets:
-            return
-
-        # 保留原有正文，只按日期小节重新拼装
-        header, sections = [], []
-        current = None
-        for line in text.rstrip().splitlines():
-            match = re.match(r'^## (\d{4}-\d{2}-\d{2})', line)
-            if match:
-                current = [match.group(1), []]
-                sections.append(current)
-            elif current is None:
-                header.append(line)
-            elif line.startswith('- **'):
-                current[1].append(line)
-        while header and not header[-1].strip():
-            header.pop()
-
-        today = datetime.now().strftime('%Y-%m-%d')
-        section = next((s for s in sections if s[0] == today), None)
-        if section is None:
-            sections.insert(0, [today, bullets[::-1]])
-        else:
-            section[1] = bullets[::-1] + section[1]
-
-        total = sum(len(body) for _, body in sections)
-        count_line = f"共 {total} 个词，按添加时间倒序"
-        if not header:
-            header = ['# 已学单词', '', count_line]
-        else:
-            header = [
-                re.sub(r'共 \d+ 个词，按添加时间\S*', count_line, line, count=1)
-                if '个词' in line else line
-                for line in header
-            ]
-
-        out = list(header)
-        for date, body in sections:
-            out += ['', f'## {date}（{len(body)} 词）', ''] + body
-        try:
+            os.makedirs(folder, exist_ok=True)
+            lines = [f'# {today}（{len(body)} 词）', ''] + body
             with open(path, 'w', encoding='utf-8', newline='\n') as f:
-                f.write('\n'.join(out).rstrip() + '\n')
+                f.write('\n'.join(lines).rstrip() + '\n')
         except OSError as e:
-            print(f"learned_words.md not updated: {e}")
+            print(f"learned_words not updated: {e}")
 
     def get_today_study_words(self) -> List[Dict]:
         """获取本次学习队列（今日未学新词 + 到期复习，每轮最多 60 词）"""
