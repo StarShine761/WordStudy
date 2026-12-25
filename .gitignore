@@ -7,8 +7,7 @@ dist/
 .venv/
 venv/
 
-# ---- 个人学习数据（不入库） ----
-study.db
+# ---- 本地临时/备份数据（不入库） ----
 study.db-*
 user_config.json*
 config.json

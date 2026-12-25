@@ -19,7 +19,7 @@ import unicodedata
 from contextlib import closing
 
 _POS_PATTERN = re.compile(
-    r"(?<![A-Za-z])(adj|adv|prep|conj|pron|num|art|int|aux|vt|vi|n|v)\.\s*",
+    r"(?<![A-Za-z])(phrase|phr|adj|adv|prep|conj|pron|num|art|int|aux|vt|vi|n|v)\.\s*",
     re.IGNORECASE,
 )
 
