@@ -21,7 +21,7 @@ import unicodedata
 import wave
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import List, Dict
 import platform
 import random
 import asyncio
